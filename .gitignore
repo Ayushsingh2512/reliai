@@ -90,3 +90,4 @@ docker-compose.override.yml
 *.bak
 # TypeScript build info
 *.tsbuildinfo
+*.freebuff

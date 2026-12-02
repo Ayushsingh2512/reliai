@@ -20,6 +20,18 @@ class Settings(BaseSettings):
     experiment_reset_wait_seconds: int = 30
     experiment_observation_window: int = 600
     experiment_baseline_window: int = 60
+
+    # Signal ingestion (Phase 4)
+    # Host default; docker-compose points this at http://order-service:8000.
+    order_service_url: str = "http://localhost:8082"
+    # Shared secret for the order-service /logs reader (same token as /chaos).
+    chaos_token: str = ""
+    signal_collector_enabled: bool = True
+    collector_interval_seconds: int = 10
+    collector_log_limit: int = 200
+    slow_request_threshold_ms: int = 500
+    snapshot_retention_hours: int = 24
+    retention_sweep_seconds: int = 600
     
     # LLM Provider (ADR-005)
     llm_provider: str = "gemini"

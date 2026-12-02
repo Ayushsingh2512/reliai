@@ -1,0 +1,424 @@
+"""Phase 4 signal ingestion.
+
+Polls a demo service's JSON ``/metrics`` and read-only ``/logs`` endpoints and
+persists the readings as ``MetricSnapshot`` / ``LogSnapshot`` rows. The collector
+runs as an asyncio background task in the FastAPI lifespan, so it must never
+raise: a down service, a malformed payload or a database hiccup is logged and
+retried on the next interval.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import settings
+from app.database import AsyncSessionLocal
+from app.models.signal import LogSnapshot, MetricSnapshot
+from app.models.topology import Service
+
+logger = logging.getLogger(__name__)
+
+METRIC_NAME = "http_metrics_window"
+OK_STATUS = "ok"
+ERROR_STATUS = "error"
+MISSING_SERVICE_STATUS = "missing_service"
+
+# Levels that are always worth keeping as evidence.
+STORED_LEVELS = frozenset({"WARNING", "ERROR", "CRITICAL"})
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp into a naive UTC datetime."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _fingerprint(entry: Mapping[str, Any]) -> str:
+    """Stable identity for a log line, independent of the buffer sequence.
+
+    The service restarts its ``seq`` counter with the process, so deduplication
+    across collector restarts has to be based on the line's own content.
+    ``request_id`` is unique per request; the timestamp keeps unrelated lines
+    with the same message apart.
+    """
+    parts = [
+        str(entry.get("timestamp") or ""),
+        str(entry.get("request_id") or ""),
+        str(entry.get("level") or ""),
+        str(entry.get("path") or ""),
+        str(entry.get("status") or ""),
+        str(entry.get("message") or ""),
+    ]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+@dataclass(slots=True)
+class PollResult:
+    """Outcome of a single collection cycle."""
+
+    status: str
+    metric_id: uuid.UUID | None = None
+    stored_logs: int = 0
+    duplicate_logs: int = 0
+    error: str | None = None
+
+
+class SignalCollector:
+    """Pulls metrics and logs for one service and stores them as snapshots."""
+
+    def __init__(
+        self,
+        *,
+        service_name: str = "order-service",
+        base_url: str | None = None,
+        token: str | None = None,
+        interval_seconds: int | None = None,
+        log_limit: int | None = None,
+        slow_threshold_ms: int | None = None,
+        retention_hours: int | None = None,
+        retention_sweep_seconds: int | None = None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+        client: httpx.AsyncClient | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.service_name = service_name
+        self.base_url = (base_url or settings.order_service_url).rstrip("/")
+        self.token = settings.chaos_token if token is None else token
+        self.interval_seconds = max(
+            1, interval_seconds or settings.collector_interval_seconds
+        )
+        self.log_limit = max(1, log_limit or settings.collector_log_limit)
+        self.slow_threshold_ms = (
+            settings.slow_request_threshold_ms
+            if slow_threshold_ms is None
+            else slow_threshold_ms
+        )
+        self.retention_hours = max(
+            1, retention_hours or settings.snapshot_retention_hours
+        )
+        self.retention_sweep_seconds = max(
+            1, retention_sweep_seconds or settings.retention_sweep_seconds
+        )
+        self._session_factory = session_factory or AsyncSessionLocal
+        self._clock = clock
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(5.0),
+            headers={"X-Chaos-Token": self.token} if self.token else {},
+        )
+        self._log_cursor = 0
+        self._last_cleanup = 0.0
+
+    # -- public API -----------------------------------------------------
+
+    async def poll_once(self) -> PollResult:
+        """Collect and store one sample. Never raises."""
+        try:
+            return await self._poll_once()
+        except Exception as exc:  # noqa: BLE001 - the collector must never break the app
+            logger.warning(
+                "collector: poll aborted for %s: %s: %s",
+                self.service_name,
+                type(exc).__name__,
+                exc,
+            )
+            return PollResult(status=ERROR_STATUS, error=str(exc))
+
+    async def cleanup(self) -> tuple[int, int]:
+        """Delete periodic snapshots older than the retention window.
+
+        Rows attached to an incident are evidence and are never removed here.
+        Returns ``(deleted_metrics, deleted_logs)``.
+        """
+        cutoff = self._now() - timedelta(hours=self.retention_hours)
+        async with self._session_factory() as session:
+            metric_result = await session.execute(
+                delete(MetricSnapshot).where(
+                    MetricSnapshot.incident_id.is_(None),
+                    MetricSnapshot.timestamp < cutoff,
+                )
+            )
+            log_result = await session.execute(
+                delete(LogSnapshot).where(
+                    LogSnapshot.incident_id.is_(None),
+                    LogSnapshot.window_start < cutoff,
+                )
+            )
+            await session.commit()
+        metrics = metric_result.rowcount or 0
+        logs = log_result.rowcount or 0
+        if metrics or logs:
+            logger.info("collector: retention removed %s metrics, %s logs", metrics, logs)
+        return metrics, logs
+
+    async def run(self, stop_event: asyncio.Event | None = None) -> None:
+        """Poll until ``stop_event`` is set, keeping a fixed cadence."""
+        stop = stop_event or asyncio.Event()
+        logger.info(
+            "collector: polling %s (%s) every %ss",
+            self.base_url,
+            self.service_name,
+            self.interval_seconds,
+        )
+        while not stop.is_set():
+            started = time.monotonic()
+            await self.poll_once()
+            delay = max(0.0, self.interval_seconds - (time.monotonic() - started))
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+            except TimeoutError:
+                continue
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    # -- internals ------------------------------------------------------
+
+    def _now(self) -> datetime:
+        if self._clock is not None:
+            return self._clock()
+        return datetime.now(UTC).replace(tzinfo=None)
+
+    async def _poll_once(self) -> PollResult:
+        service_id = await self._resolve_service_id()
+        if service_id is None:
+            logger.warning(
+                "collector: service %r has no topology row; skipping poll "
+                "(run scripts/seed_topology.py)",
+                self.service_name,
+            )
+            return PollResult(status=MISSING_SERVICE_STATUS)
+
+        try:
+            payload = await self._fetch_metrics()
+            snapshot = self._build_metric_snapshot(service_id, payload)
+        except (httpx.HTTPError, TypeError, ValueError) as exc:
+            return await self._record_failure(service_id, exc)
+
+        async with self._session_factory() as session:
+            session.add(snapshot)
+            await session.commit()
+            await session.refresh(snapshot)
+
+        stored = duplicates = 0
+        try:
+            stored, duplicates = await self._collect_logs(service_id)
+        except (httpx.HTTPError, TypeError, ValueError) as exc:
+            # Metrics already committed; a log read failure is not fatal.
+            logger.warning(
+                "collector: log read failed for %s: %s", self.service_name, exc
+            )
+
+        await self._maybe_cleanup()
+
+        return PollResult(
+            status=OK_STATUS,
+            metric_id=snapshot.id,
+            stored_logs=stored,
+            duplicate_logs=duplicates,
+        )
+
+    async def _resolve_service_id(self) -> uuid.UUID | None:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Service.id).where(Service.name == self.service_name)
+            )
+            return result.scalar_one_or_none()
+
+    async def _fetch_metrics(self) -> dict[str, Any]:
+        response = await self._client.get("/metrics")
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise TypeError("metrics payload is not a JSON object")
+        return payload
+
+    def _build_metric_snapshot(
+        self, service_id: uuid.UUID, payload: Mapping[str, Any]
+    ) -> MetricSnapshot:
+        def count(key: str) -> int:
+            value = payload.get(key)
+            if not _is_number(value):
+                raise ValueError(f"metrics payload is missing numeric {key!r}")
+            return int(value)
+
+        def number(key: str) -> float:
+            value = payload.get(key)
+            if not _is_number(value):
+                raise ValueError(f"metrics payload is missing numeric {key!r}")
+            return float(value)
+
+        error_rate = number("error_rate")
+        return MetricSnapshot(
+            service_id=service_id,
+            incident_id=None,
+            metric_name=METRIC_NAME,
+            metric_labels={"collector": "signal", "service": self.service_name},
+            value=error_rate,
+            timestamp=_parse_iso(payload.get("timestamp")) or self._now(),
+            window_seconds=count("window_seconds"),
+            request_count=count("request_count"),
+            error_count=count("error_count"),
+            error_rate=error_rate,
+            p50_ms=number("p50_ms"),
+            p95_ms=number("p95_ms"),
+            collection_status=OK_STATUS,
+        )
+
+    async def _record_failure(
+        self, service_id: uuid.UUID, exc: Exception
+    ) -> PollResult:
+        message = f"{type(exc).__name__}: {exc}"[:2000]
+        snapshot = MetricSnapshot(
+            service_id=service_id,
+            incident_id=None,
+            metric_name=METRIC_NAME,
+            metric_labels={"collector": "signal", "service": self.service_name},
+            value=None,
+            timestamp=self._now(),
+            collection_status=ERROR_STATUS,
+            error_message=message,
+        )
+        try:
+            async with self._session_factory() as session:
+                session.add(snapshot)
+                await session.commit()
+                await session.refresh(snapshot)
+        except Exception as db_exc:  # noqa: BLE001 - database may be down too
+            logger.warning(
+                "collector: could not record failed poll: %s: %s",
+                type(db_exc).__name__,
+                db_exc,
+            )
+            return PollResult(status=ERROR_STATUS, error=message)
+
+        logger.warning("collector: poll failed for %s: %s", self.service_name, message)
+        return PollResult(status=ERROR_STATUS, metric_id=snapshot.id, error=message)
+
+    async def _fetch_log_page(self, since: int) -> dict[str, Any]:
+        response = await self._client.get(
+            "/logs", params={"since": since, "limit": self.log_limit}
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise TypeError("logs payload is not a JSON object")
+        if not isinstance(payload.get("entries"), list):
+            raise TypeError("logs payload has no entries list")
+        return payload
+
+    async def _collect_logs(self, service_id: uuid.UUID) -> tuple[int, int]:
+        payload = await self._fetch_log_page(self._log_cursor)
+
+        # The service restarts its sequence counter with the process. If our
+        # cursor is beyond the newest entry the service holds, re-read from the
+        # start of its buffer instead of waiting forever for seq > cursor.
+        tail = payload.get("tail")
+        if isinstance(tail, int) and self._log_cursor > tail:
+            logger.info(
+                "collector: log cursor %s is past service tail %s; re-reading from 0",
+                self._log_cursor,
+                tail,
+            )
+            self._log_cursor = 0
+            payload = await self._fetch_log_page(0)
+
+        entries = payload["entries"]
+
+        rows = [
+            self._log_row(service_id, entry)
+            for entry in entries
+            if isinstance(entry, dict) and self._should_store(entry)
+        ]
+
+        stored = duplicates = 0
+        if rows:
+            statement = (
+                pg_insert(LogSnapshot)
+                .values(rows)
+                .on_conflict_do_nothing(
+                    index_elements=["service_id", "fingerprint"]
+                )
+                .returning(LogSnapshot.id)
+            )
+            async with self._session_factory() as session:
+                result = await session.execute(statement)
+                stored = len(result.scalars().all())
+                await session.commit()
+            duplicates = len(rows) - stored
+
+        next_since = payload.get("next_since")
+        if isinstance(next_since, int):
+            self._log_cursor = next_since
+        return stored, duplicates
+
+    def _is_slow(self, entry: Mapping[str, Any]) -> bool:
+        duration = entry.get("duration_ms")
+        return _is_number(duration) and duration >= self.slow_threshold_ms
+
+    def _should_store(self, entry: Mapping[str, Any]) -> bool:
+        level = str(entry.get("level") or "").upper()
+        return level in STORED_LEVELS or self._is_slow(entry)
+
+    def _log_row(
+        self, service_id: uuid.UUID, entry: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        timestamp = _parse_iso(entry.get("timestamp")) or self._now()
+        stored_entry = dict(entry)
+        if self._is_slow(entry):
+            stored_entry["slow"] = True
+        return {
+            "id": uuid.uuid4(),
+            "incident_id": None,
+            "service_id": service_id,
+            "window_start": timestamp,
+            "window_end": timestamp,
+            "entries": [stored_entry],
+            "entry_count": 1,
+            "level": str(entry.get("level") or "INFO").upper(),
+            "message": str(entry.get("message") or ""),
+            "fingerprint": _fingerprint(entry),
+        }
+
+    async def _maybe_cleanup(self) -> None:
+        now = time.monotonic()
+        if now - self._last_cleanup < self.retention_sweep_seconds:
+            return
+        self._last_cleanup = now
+        try:
+            await self.cleanup()
+        except Exception as exc:  # noqa: BLE001 - cleanup must not stop collection
+            logger.warning(
+                "collector: retention sweep failed: %s: %s", type(exc).__name__, exc
+            )
+
+
+def create_collector(**overrides: Any) -> SignalCollector:
+    """Build the collector from application settings."""
+    return SignalCollector(**overrides)

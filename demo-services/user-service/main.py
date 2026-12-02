@@ -2,8 +2,10 @@ import os
 
 import typing
 from fastapi import FastAPI, HTTPException
+from shared.observability import setup_observability
 
 app = FastAPI(title="Demo User Service")
+setup_observability(app, "user-service")
 
 SERVICE_NAME = os.environ.get("SERVICE_NAME", "user-service")
 

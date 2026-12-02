@@ -1,15 +1,17 @@
-from fastapi.testclient import TestClient
-from app.main import app
+import pytest
+from httpx import AsyncClient
 
-client = TestClient(app)
+pytestmark = pytest.mark.asyncio
 
-def test_health_check():
-    response = client.get("/health")
+
+async def test_health_check(client: AsyncClient) -> None:
+    response = await client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
 
-def test_health_db_check():
-    response = client.get("/health/db")
+
+async def test_health_db_check(client: AsyncClient) -> None:
+    response = await client.get("/health/db")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     assert response.json()["database"] == "connected"

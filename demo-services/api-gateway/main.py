@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import httpx
 import typing
 from fastapi import FastAPI, HTTPException
+from shared.observability import setup_observability
 
 USER_SERVICE_URL = os.environ.get("USER_SERVICE_URL", "http://user-service:8000")
 ORDER_SERVICE_URL = os.environ.get("ORDER_SERVICE_URL", "http://order-service:8000")
@@ -17,6 +18,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await http_client.aclose()
 
 app = FastAPI(title="Demo API Gateway", lifespan=lifespan)
+setup_observability(app, "api-gateway")
 
 @app.get("/health")
 async def health() -> dict[str, typing.Any]:

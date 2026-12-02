@@ -14,7 +14,9 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep loggers created by other modules (e.g. the demo services) enabled;
+    # fileConfig defaults to disabling every existing logger.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 from app.config import settings
 from app.models import Base
@@ -24,6 +26,20 @@ from app.models import Base
 target_metadata = Base.metadata
 
 config.set_main_option("sqlalchemy.url", settings.database_url)
+
+# Tables that predate the Alembic-managed schema and are intentionally not
+# modelled in SQLAlchemy; excluded so autogenerate/`alembic check` stays clean.
+LEGACY_TABLES = frozenset({"demo_orders"})
+
+
+def include_object(
+    object: object,
+    name: str | None,
+    type_: str,
+    reflected: bool,
+    compare_to: object,
+) -> bool:
+    return not (type_ == "table" and name in LEGACY_TABLES)
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -49,6 +65,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        include_object=include_object,
     )
 
     with context.begin_transaction():
@@ -56,7 +73,11 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_object=include_object,
+    )
 
     with context.begin_transaction():
         context.run_migrations()

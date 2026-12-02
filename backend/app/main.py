@@ -1,14 +1,54 @@
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routers import auth
+from app.api.routers import auth, incidents, signals
 from app.config import settings
+from app.core.ingestion.collector import create_collector
 from app.database import get_db
 
-app = FastAPI(title="ReliAI API")
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    """Run the Phase 4 collector in-process; it never takes the API down."""
+    stop = asyncio.Event()
+    collector = None
+    task: asyncio.Task[None] | None = None
+
+    if settings.signal_collector_enabled:
+        collector = create_collector()
+        task = asyncio.create_task(collector.run(stop), name="signal-collector")
+
+    try:
+        yield
+    finally:
+        stop.set()
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=5)
+            except TimeoutError:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            except Exception:  # shutdown must not mask startup errors
+                logger.exception("signal collector stopped unexpectedly")
+        if collector is not None:
+            await collector.aclose()
+
+
+app = FastAPI(title="ReliAI API", lifespan=lifespan)
 
 app.include_router(auth.router, prefix="/api/v1")
+app.include_router(incidents.router, prefix="/api/v1")
+app.include_router(signals.router, prefix="/api/v1")
 
 @app.get("/health")
 async def health_check() -> dict[str, str]:
