@@ -7,7 +7,7 @@ from app.config import settings
 # Create the async engine
 engine = create_async_engine(
     settings.database_url,
-    echo=settings.environment == "development",
+    echo=settings.database_echo,
     future=True,
     pool_pre_ping=True,
 )

@@ -1,11 +1,20 @@
+from typing import Literal
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     environment: str = "development"
+    demo_enabled: bool = False
+    automatic_detection_enabled: bool = False
+    detection_mode: Literal["THRESHOLD_ONLY", "HYBRID_CORRELATION"] = "THRESHOLD_ONLY"
+    correlation_threshold: float = Field(default=0.5, ge=0, le=1)
     
     # Database
     database_url: str = "postgresql+asyncpg://reliai:password@localhost:5433/reliai"
+    database_echo: bool = False
+    redis_url: str = ""
     
     # Authentication
     jwt_secret_key: str = "dev-secret-do-not-use-in-production"
@@ -22,6 +31,8 @@ class Settings(BaseSettings):
     experiment_baseline_window: int = 60
 
     # Signal ingestion (Phase 4)
+    prometheus_url: str = "http://localhost:9090"
+    ingest_api_key_hash: str = ""
     # Host default; docker-compose points this at http://order-service:8000.
     order_service_url: str = "http://localhost:8082"
     # Shared secret for the order-service /logs reader (same token as /chaos).
