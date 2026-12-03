@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "composite": true,
+    "outDir": "./node_modules/.cache/reliai-vite",
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
