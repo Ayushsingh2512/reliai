@@ -25,6 +25,7 @@ from typing import Annotated, Any, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -45,7 +46,7 @@ if not re.fullmatch(r"[a-z_][a-z0-9_]*", DEMO_DB_SCHEMA):
 ORDERS_TABLE = f'"{DEMO_DB_SCHEMA}".orders'
 # Control and read-only collection endpoints stay reachable during chaos and
 # are not themselves recorded as traffic (which would pollute metrics/logs).
-CHAOS_EXEMPT_PATHS = frozenset({"/chaos", "/metrics", "/logs"})
+CHAOS_EXEMPT_PATHS = frozenset({"/chaos", "/metrics", "/logs", "/prometheus"})
 
 logger = logging.getLogger("order-service")
 
@@ -269,6 +270,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(title="Demo Order Service", lifespan=lifespan)
+Instrumentator(excluded_handlers=list(CHAOS_EXEMPT_PATHS)).instrument(app).expose(
+    app, endpoint="/prometheus",
+)
 
 
 @app.middleware("http")

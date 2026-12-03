@@ -10,7 +10,7 @@ from shared.observability import setup_observability
 USER_SERVICE_URL = os.environ.get("USER_SERVICE_URL", "http://user-service:8000")
 ORDER_SERVICE_URL = os.environ.get("ORDER_SERVICE_URL", "http://order-service:8000")
 
-http_client = httpx.AsyncClient(timeout=3.0)
+http_client = httpx.AsyncClient(timeout=float(os.environ.get("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", "3")))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
