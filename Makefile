@@ -1,4 +1,4 @@
-.PHONY: up down dev-backend dev-frontend lint test migrate
+.PHONY: up down dev-backend dev-frontend lint test test-unit migrate
 
 up:
 	docker compose up -d
@@ -15,6 +15,13 @@ dev-frontend:
 lint:
 	cd backend && ruff check .
 	cd backend && mypy app
+	npm --prefix frontend run lint
 
 test:
-	cd backend && pytest ../tests/backend
+	python -m pytest tests/backend
+
+test-unit:
+	python -m pytest tests/test_s1_baseline.py tests/test_detection_rule.py tests/test_correlation.py tests/test_metric_scraper.py
+
+migrate:
+	cd backend && alembic upgrade head
