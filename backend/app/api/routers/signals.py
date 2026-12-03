@@ -30,7 +30,7 @@ def _as_naive_utc(value: datetime) -> datetime:
     return value.astimezone(UTC).replace(tzinfo=None)
 
 
-async def _resolve_service(db: AsyncSession, identifier: str) -> Service:
+async def resolve_service(db: AsyncSession, identifier: str) -> Service:
     """Resolve a service by UUID or by name, so demos can use either."""
     service: Service | None = None
     try:
@@ -59,7 +59,7 @@ async def list_service_metrics(
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> MetricSnapshotListResponse:
     """Recent metric snapshots for a service, newest first."""
-    service = await _resolve_service(db, service_id)
+    service = await resolve_service(db, service_id)
 
     stmt = select(MetricSnapshot).where(MetricSnapshot.service_id == service.id)
     if since is not None:
@@ -103,7 +103,7 @@ async def list_service_logs(
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> LogSnapshotListResponse:
     """Recent stored log lines for a service, newest first."""
-    service = await _resolve_service(db, service_id)
+    service = await resolve_service(db, service_id)
 
     stmt = select(LogSnapshot).where(LogSnapshot.service_id == service.id)
     if since is not None:
