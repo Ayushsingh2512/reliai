@@ -11,6 +11,8 @@ import pytest_asyncio
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.core.detection import HTTP_5XX_RULE
 from app.core.ingestion.collector import (
     ERROR_STATUS,
     METRIC_NAME,
@@ -152,6 +154,88 @@ async def _logs(db_session: AsyncSession, service_id: uuid.UUID) -> list[LogSnap
         .order_by(LogSnapshot.window_start)
     )
     return list((await db_session.execute(stmt)).scalars().all())
+
+
+async def test_two_polls_create_one_investigation_and_link_collected_evidence(
+    db_session: AsyncSession, client: httpx.AsyncClient,
+    viewer_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "demo_enabled", True)
+    service = await db_session.scalar(select(Service).where(Service.name == "order-service"))
+    if service is None:
+        service = Service(name="order-service", service_type=ServiceType.API.value)
+        db_session.add(service)
+        await db_session.commit()
+    now = _now()
+    timestamp = now
+    healthy = True
+    failure = log_entry(message="http_request")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return make_handler(
+            metrics=metrics_payload(
+                timestamp=timestamp.isoformat(),
+                **({"error_count": 0, "error_rate": 0.0} if healthy else {}),
+            ),
+            logs=logs_payload(
+                [failure] if not healthy and request.url.params.get("since") == "0" else [],
+                0 if healthy else 1,
+            ),
+        )(request)
+
+    collector = make_collector("order-service", handler, automatic_detection=True)
+    query = select(Incident).where(
+        Incident.created_by_rule == HTTP_5XX_RULE, Incident.detected_at >= now,
+    )
+    try:
+        assert (await collector.poll_once()).status == OK_STATUS
+        assert await db_session.scalar(query) is None
+        healthy = False
+        timestamp += timedelta(seconds=10)
+        assert (await collector.poll_once()).status == OK_STATUS
+        assert await db_session.scalar(query) is None
+        timestamp += timedelta(seconds=10)
+        assert (await collector.poll_once()).status == OK_STATUS
+        incident = (await db_session.scalars(query)).one()
+        assert incident.severity == "HIGH"
+        root = "/api/v1/demo"
+        response = await client.get(f"{root}/detected-incidents", headers=viewer_headers)
+        assert any(row["id"] == str(incident.id) for row in response.json())
+        investigation = f"{root}/incidents/{incident.id}"
+        response = await client.get(f"{investigation}/investigation", headers=viewer_headers)
+        assert response.status_code == 200
+        assert [item["kind"] for item in response.json()["evidence"]] == ["Metric", "Metric", "Log"]
+        assert response.json()["linked_poll_count"] == 2
+        original_evidence = response.json()["evidence"]
+        timestamp += timedelta(seconds=10)
+        assert (await collector.poll_once()).status == OK_STATUS
+        assert (await db_session.scalars(query)).one().id == incident.id
+        response = await client.get(f"{investigation}/investigation", headers=viewer_headers)
+        assert response.status_code == 200
+        assert response.json()["linked_poll_count"] == 3
+        assert response.json()["latest_poll_at"] == timestamp.isoformat()
+        assert response.json()["evidence"] == original_evidence
+        response = await client.post(f"{investigation}/analysis", headers=viewer_headers)
+        assert response.status_code == 200
+        assert response.json()["failure_type"] == "CODE_ERROR"
+        response = await client.patch(
+            f"/api/v1/incidents/{incident.id}",
+            json={"status": "RESOLVED"},
+            headers=viewer_headers,
+        )
+        assert response.status_code == 200
+        assert response.json()["resolved_at"]
+        response = await client.get(f"/api/v1/incidents/{incident.id}", headers=viewer_headers)
+        assert response.status_code == 200
+        assert response.json()["status"] == "RESOLVED"
+    finally:
+        await db_session.execute(
+            delete(Incident).where(
+                Incident.created_by_rule == HTTP_5XX_RULE, Incident.detected_at >= now,
+            )
+        )
+        await db_session.commit()
 
 
 async def test_poll_stores_metric_snapshot_and_keeps_failures_and_slow_lines(

@@ -25,20 +25,16 @@ setup_observability = observability.setup_observability
 @pytest.mark.asyncio
 async def test_build_demo_topology(db_session: AsyncSession):
     await build_demo_topology(db_session)
-    
-    # Verify services
-    result = await db_session.execute(select(Service))
-    services = result.scalars().all()
-    assert len(services) == 5
-    
-    names = {s.name for s in services}
-    assert "api-gateway" in names
-    assert "user-service" in names
-    assert "postgres" in names
-    
-    # Verify dependencies
-    result = await db_session.execute(select(ServiceDependency))
-    deps = result.scalars().all()
+
+    names = {"api-gateway", "user-service", "order-service", "postgres", "redis"}
+    services = (await db_session.scalars(select(Service).where(Service.name.in_(names)))).all()
+    assert {service.name for service in services} == names
+
+    service_ids = {service.id for service in services}
+    deps = (await db_session.scalars(select(ServiceDependency).where(
+        ServiceDependency.source_service_id.in_(service_ids),
+        ServiceDependency.target_service_id.in_(service_ids),
+    ))).all()
     assert len(deps) == 4
     
     # Find api-gateway -> user-service
