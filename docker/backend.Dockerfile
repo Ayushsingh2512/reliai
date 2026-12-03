@@ -2,12 +2,8 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install dependencies
 COPY backend/pyproject.toml ./
-RUN pip install --no-cache-dir hatchling
-RUN pip install -e .[dev]
-
-# Copy source
+RUN mkdir app && touch app/__init__.py && pip install --no-cache-dir -e '.[dev]'
 COPY backend/ /app/
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

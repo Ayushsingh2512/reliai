@@ -1,0 +1,92 @@
+# Use with docker-compose.yml and a unique project name.
+services:
+  postgres:
+    ports: !reset []
+    healthcheck:
+      start_period: 300s
+  redis:
+    ports: !reset []
+  backend:
+    init: true
+    ports: !override ["127.0.0.1:${RELIAI_VERIFY_API_PORT:-18001}:8000"]
+    command: sh -c "alembic upgrade head && python /scripts/seed_topology.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8000), 5); s.sendall(b'GET /health/db HTTP/1.0\\r\\n\\r\\n'); raise SystemExit(0 if b' 200 ' in s.makefile('rb').readline(128) else 1)"]
+      interval: 10s
+      timeout: 8s
+      retries: 20
+      start_period: 90s
+    environment:
+      ENVIRONMENT: development
+      DEMO_ENABLED: "true"
+      AUTOMATIC_DETECTION_ENABLED: "true"
+      DETECTION_MODE: ${RELIAI_VERIFY_DETECTION_MODE:-THRESHOLD_ONLY}
+      COLLECTOR_INTERVAL_SECONDS: ${RELIAI_VERIFY_COLLECTOR_INTERVAL_SECONDS:-20}
+      AI_MOCK_MODE: "true"
+      INGEST_API_KEY_HASH: 3ece48253ab38362443260513ce8e5cd680255da4a0b264748b6b560120074bf
+      TEST_DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai_acceptance_test
+      CHAOS_TOKEN: reliai-local-verification
+    volumes: !override
+      - ./.env:/app/.env:ro
+      - ./scripts/seed_topology.py:/scripts/seed_topology.py:ro
+      - ./tests:/verification/tests:ro
+      - ./pytest.ini:/verification/pytest.ini:ro
+      - ./backend:/verification/backend:ro
+      - ./demo-services:/verification/demo-services:ro
+      - ./scripts:/verification/scripts:ro
+  backend-tests:
+    image: ${COMPOSE_PROJECT_NAME:-reliai}-backend
+    profiles: ["test"]
+    init: true
+    healthcheck:
+      disable: true
+    environment:
+      ENVIRONMENT: development
+      REDIS_URL: redis://redis:6379/0
+      TEST_DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai_acceptance_suite_test
+    volumes:
+      - ./tests:/verification/tests:ro
+      - ./pytest.ini:/verification/pytest.ini:ro
+      - ./backend:/verification/backend:ro
+      - ./demo-services:/verification/demo-services:ro
+      - ./scripts:/verification/scripts:ro
+    command:
+      - sh
+      - -ec
+      - |
+        pip install -q -r /verification/demo-services/api-gateway/requirements.txt
+        cd /verification
+        python -m pytest -q -p no:cacheprovider tests/backend
+        TEST_DATABASE_URL=postgresql+asyncpg://reliai:password@postgres:5432/reliai_acceptance_demo_test python -m pytest -q -p no:cacheprovider tests/demo_services
+  frontend:
+    init: true
+    build:
+      target: verification
+    ports: !override ["127.0.0.1:${RELIAI_VERIFY_WORKBENCH_PORT:-15173}:5173"]
+    command: ["node", "node_modules/vite/bin/vite.js", "preview", "--config", "vite.config.ts", "--host", "0.0.0.0", "--port", "5173", "--strictPort"]
+    volumes: !reset []
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/"]
+      interval: 10s
+      timeout: 8s
+      retries: 15
+      start_period: 90s
+  api-gateway:
+    ports: !override ["127.0.0.1:${RELIAI_VERIFY_GATEWAY_PORT:-18080}:8000"]
+    environment:
+      INGEST_API_KEY: reliai-local-trace-verification
+      GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS: "12"
+  user-service:
+    ports: !reset []
+    environment:
+      INGEST_API_KEY: reliai-local-trace-verification
+  order-service:
+    ports: !override ["127.0.0.1:${RELIAI_VERIFY_ORDER_PORT:-18082}:8000"]
+    environment:
+      CHAOS_TOKEN: reliai-local-verification
+  prometheus:
+    ports: !override ["127.0.0.1:${RELIAI_VERIFY_PROMETHEUS_PORT:-19090}:9090"]
+  otel-collector:
+    ports: !reset []
+    environment:
+      INGEST_API_KEY: reliai-local-trace-verification
