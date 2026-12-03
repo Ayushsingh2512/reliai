@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy import DateTime, Float, Index, Integer, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -98,3 +98,17 @@ class Incident(Base):
         passive_deletes=True,
         uselist=False,
     )
+
+
+class IncidentEvent(Base):
+    __tablename__ = "incident_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        sa.ForeignKey("incidents.id", ondelete="CASCADE"), index=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(40))
+    message: Mapped[str] = mapped_column(sa.Text)
+    actor: Mapped[str] = mapped_column(String(255))
+    event_metadata: Mapped[dict[str, object] | None] = mapped_column("metadata", JSONB)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
