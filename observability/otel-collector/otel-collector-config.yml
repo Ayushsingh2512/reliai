@@ -10,12 +10,18 @@ processors:
   batch:
 
 exporters:
-  logging:
+  debug:
     verbosity: detailed
+  otlp_http/reliai:
+    traces_endpoint: http://backend:8000/ingest/v1/traces
+    encoding: json
+    compression: none
+    headers:
+      X-API-Key: ${env:INGEST_API_KEY}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
       processors: [batch]
-      exporters: [logging]
+      exporters: [debug, otlp_http/reliai]

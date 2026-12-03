@@ -9,6 +9,7 @@ scrape_configs:
     static_configs:
       - targets: ['user-service:8000']
   - job_name: 'order-service'
+    metrics_path: /prometheus
     static_configs:
       - targets: ['order-service:8000']
   - job_name: 'backend'
