@@ -80,6 +80,30 @@ async def test_register_invalid_input(client: AsyncClient):
 # --- LOGIN TESTS ---
 
 @pytest.mark.asyncio
+async def test_refresh_rotates_cookie_and_logout_revokes_it(client: AsyncClient):
+    credentials = {"email": f"session-{uuid.uuid4()}@example.com", "password": "TestSession123!"}
+    assert (await client.post("/api/v1/auth/register", json=credentials)).status_code == 201
+    logged_in = await client.post("/api/v1/auth/login", json=credentials)
+    assert logged_in.status_code == 200
+    original = client.cookies.get("reliai_refresh")
+    assert original and "HttpOnly" in logged_in.headers["set-cookie"]
+
+    refreshed = await client.post("/api/v1/auth/refresh")
+    assert refreshed.status_code == 200
+    replacement = client.cookies.get("reliai_refresh")
+    assert replacement and replacement != original
+    authorization = {"Authorization": f"Bearer {refreshed.json()['access_token']}"}
+    assert (await client.get("/api/v1/auth/me", headers=authorization)).status_code == 200
+
+    replayed = await client.post("/api/v1/auth/refresh", headers={"Cookie": f"reliai_refresh={original}"})
+    assert replayed.status_code == 401
+    logged_out = await client.post("/api/v1/auth/logout", headers=authorization)
+    assert logged_out.status_code == 204
+    assert client.cookies.get("reliai_refresh") is None
+    revoked = await client.post("/api/v1/auth/refresh", headers={"Cookie": f"reliai_refresh={replacement}"})
+    assert revoked.status_code == 401
+
+@pytest.mark.asyncio
 async def test_login_success(client: AsyncClient, db_session: AsyncSession):
     email = f"login_{uuid.uuid4()}@example.com"
     password = "MySecurePassword123!"
