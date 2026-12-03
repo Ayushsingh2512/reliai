@@ -1,17 +1,26 @@
+from hashlib import sha256
+from hmac import compare_digest
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.security import TokenError, decode_access_token
 from app.database import get_db
 from app.models.user import User, UserRole
 
 # Using a standard tokenUrl for the Bearer token setup
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+
+
+def require_ingest_key(api_key: Annotated[str, Header(alias="X-API-Key")] = "") -> None:
+    expected = settings.ingest_api_key_hash
+    if not expected or not compare_digest(sha256(api_key.encode()).hexdigest(), expected):
+        raise HTTPException(status_code=401, detail="Invalid ingestion key")
 
 async def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)],
