@@ -44,11 +44,11 @@ async def build_demo_topology(db: AsyncSession) -> None:
         source_id = services_map[source_name].id
         target_id = services_map[target_name].id
         
-        stmt = select(ServiceDependency).where(
+        dependency_stmt = select(ServiceDependency).where(
             ServiceDependency.source_service_id == source_id,
             ServiceDependency.target_service_id == target_id
         )
-        result = await db.execute(stmt)
+        result = await db.execute(dependency_stmt)
         if not result.scalar_one_or_none():
             dep = ServiceDependency(
                 source_service_id=source_id,
