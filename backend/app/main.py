@@ -5,10 +5,23 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
+from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routers import auth, incidents, signals
+from app.api.routers import (
+    analysis,
+    analytics,
+    auth,
+    demo,
+    incidents,
+    logs,
+    metrics,
+    remediation,
+    signals,
+    topology,
+    traces,
+)
 from app.config import settings
 from app.core.ingestion.collector import create_collector
 from app.database import get_db
@@ -45,10 +58,19 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(title="ReliAI API", lifespan=lifespan)
+Instrumentator(excluded_handlers=["/metrics"]).instrument(app).expose(app)
 
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(incidents.router, prefix="/api/v1")
 app.include_router(signals.router, prefix="/api/v1")
+app.include_router(demo.router, prefix="/api/v1")
+app.include_router(metrics.router, prefix="/api/v1")
+app.include_router(analytics.router, prefix="/api/v1")
+app.include_router(analysis.router, prefix="/api/v1")
+app.include_router(topology.router, prefix="/api/v1")
+app.include_router(remediation.router, prefix="/api/v1")
+app.include_router(traces.router)
+app.include_router(logs.router)
 
 @app.get("/health")
 async def health_check() -> dict[str, str]:
