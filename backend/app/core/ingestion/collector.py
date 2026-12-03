@@ -17,15 +17,23 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard, cast
 
 import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.core.detection import detect_http_5xx
+from app.core.ingestion.metric_scraper import (
+    HTTP_WINDOW_SECONDS,
+    PrometheusUnavailable,
+    scrape_http_counts,
+)
 from app.database import AsyncSessionLocal
+from app.models.incident import DetectionMode
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import Service
 
@@ -53,7 +61,7 @@ def _parse_iso(value: Any) -> datetime | None:
     return parsed
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
@@ -104,6 +112,8 @@ class SignalCollector:
         session_factory: async_sessionmaker[AsyncSession] | None = None,
         client: httpx.AsyncClient | None = None,
         clock: Callable[[], datetime] | None = None,
+        automatic_detection: bool = False,
+        detection_mode: DetectionMode = DetectionMode.THRESHOLD_ONLY,
     ) -> None:
         self.service_name = service_name
         self.base_url = (base_url or settings.order_service_url).rstrip("/")
@@ -125,6 +135,8 @@ class SignalCollector:
         )
         self._session_factory = session_factory or AsyncSessionLocal
         self._clock = clock
+        self._automatic_detection = automatic_detection
+        self._detection_mode = detection_mode
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=self.base_url,
@@ -170,8 +182,8 @@ class SignalCollector:
                 )
             )
             await session.commit()
-        metrics = metric_result.rowcount or 0
-        logs = log_result.rowcount or 0
+        metrics = cast(CursorResult[Any], metric_result).rowcount or 0
+        logs = cast(CursorResult[Any], log_result).rowcount or 0
         if metrics or logs:
             logger.info("collector: retention removed %s metrics, %s logs", metrics, logs)
         return metrics, logs
@@ -235,6 +247,17 @@ class SignalCollector:
                 "collector: log read failed for %s: %s", self.service_name, exc
             )
 
+        if self._automatic_detection and self.service_name == "order-service":
+            async with self._session_factory() as session:
+                if self._detection_mode is DetectionMode.HYBRID_CORRELATION:
+                    await self._collect_peer_metrics(session, snapshot.timestamp)
+                await detect_http_5xx(
+                    session, snapshot, self.interval_seconds,
+                    max(settings.dedup_window_seconds, 2 * self.interval_seconds),
+                    self._detection_mode,
+                )
+                await session.commit()
+
         await self._maybe_cleanup()
 
         return PollResult(
@@ -243,6 +266,29 @@ class SignalCollector:
             stored_logs=stored,
             duplicate_logs=duplicates,
         )
+
+    async def _collect_peer_metrics(self, session: AsyncSession, timestamp: datetime) -> None:
+        async with httpx.AsyncClient(base_url=settings.prometheus_url, timeout=3) as client:
+            try:
+                counts = await scrape_http_counts(client)
+            except PrometheusUnavailable:
+                logger.warning("collector: unable to read peer metrics from Prometheus")
+                return
+        if not counts:
+            return
+        services = await session.scalars(select(Service).where(Service.prometheus_job.in_(counts)))
+        for service in services:
+            if service.prometheus_job is None:
+                continue
+            requests, errors = counts[service.prometheus_job]
+            rate = errors / requests if requests else 0.0
+            session.add(MetricSnapshot(
+                service_id=service.id, metric_name=METRIC_NAME, timestamp=timestamp,
+                value=rate, window_seconds=HTTP_WINDOW_SECONDS, request_count=requests,
+                error_count=errors, error_rate=rate, collection_status=OK_STATUS,
+                metric_labels={"collector": "prometheus", "service": service.name},
+            ))
+        await session.flush()
 
     async def _resolve_service_id(self) -> uuid.UUID | None:
         async with self._session_factory() as session:
@@ -421,4 +467,6 @@ class SignalCollector:
 
 def create_collector(**overrides: Any) -> SignalCollector:
     """Build the collector from application settings."""
+    overrides.setdefault("automatic_detection", settings.automatic_detection_enabled)
+    overrides.setdefault("detection_mode", DetectionMode(settings.detection_mode))
     return SignalCollector(**overrides)
