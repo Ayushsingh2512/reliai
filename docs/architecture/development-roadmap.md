@@ -30,6 +30,20 @@
 
 ---
 
+## Current acceptance status
+
+| Phases | Implemented locally | Acceptance still due |
+| --- | --- | --- |
+| 4–5 | Celery signal scheduling and a separate formal detector profile. Operational S1–S8 threshold smokes and live S1 hybrid passed at the previous checkpoint. | Verify the running worker and Beat. Complete the formal comparison across S1–S8, including hybrid S2–S8. |
+| 7 | Queued diagnosis uses the existing persistence path. Evidence ablations and a bounded read-only agent share the comparative RCA schema. | Verify broker retries and duplicate requests with PostgreSQL and Redis. Exercise live Gemini when configured. |
+| 8–9 | Experiments list and SLO compliance table added. The existing saved diagnoses list remains available. | Signed-in rerun against the updated stack and PostgreSQL SLO verification. |
+| 10 | Isolated JSONL runner, detector summary export, comparative RCA runner, and blind grading utilities. | The formal 80 detector trials, 200 RCA evaluations, full export and statistical analysis, and independent grading. |
+| 11–12 | Coverage command and isolated Docker startup procedure documented. | Obtain an updated backend coverage report above 80%, rerun the affected suites and browsers, and verify startup on a clean machine. |
+| 13 | [Design and diagrams](../research/chapter-3-design.md), [implementation draft](../research/chapter-4-implementation.md), and [measured-results draft](../research/chapter-5-results.md) written. | Add formal results and grades. Complete academic review. |
+
+The [evaluation plan](../research/evaluation-plan.md#formal-execution-and-status)
+records sample eligibility, raw result paths, and the first formal attempt.
+
 ## Phase 0 — Architecture & Blueprint ✅ COMPLETE
 
 **Goal:** Produce a complete, reviewed architecture before writing any application code.

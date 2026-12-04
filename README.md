@@ -518,6 +518,90 @@ mypy, frontend lint and build, and the merged Compose configuration passed
 in the recorded offline checks. No live timing was recorded while the order
 image was still building.
 
+## Formal study commands
+
+The formal study is paused. The [transfer handoff](docs/research/evaluation-handoff.md)
+records the saved progress and the commands for use after explicit approval.
+
+Use a folder dedicated to study output. The formal flag evaluates the
+independent threshold and hybrid study profiles over a fixed fault window.
+Each condition uses its own Compose project and named volumes. The results
+include the image IDs, seed, source fingerprint, and timing settings.
+Pass `--resume` with the original arguments and image IDs to preserve
+completed conditions and retry failures.
+The full matrix reserves at least 15 hours and 46 minutes for baseline and
+observation windows alone when run sequentially. Setup, recovery, and host
+availability add to that time.
+
+```powershell
+python experiments/runner.py --formal --image-project reliai-verify-20261203234439 --seed 20261204 --output experiments/results/formal-detection.jsonl
+python experiments/analysis/results_analysis.py experiments/results/formal-detection.jsonl --csv experiments/results/formal-detection.csv
+$env:PYTHONPATH='backend'
+python -m experiments.analysis.rca_trials experiments/results/formal-detection.jsonl --provider mock --output experiments/results/formal-rca-mock.jsonl
+```
+
+The runner uses the threshold condition to freeze a single evidence package
+for each scenario and repetition. The RCA command supports `none` for
+offline baseline only, `mock` for labelled provider integration, and `live`
+when an existing Gemini key and supported model are configured. Completed
+outputs can be exported as blind packets with a separate coordinator key.
+Use `--resume` for the same RCA output and provider settings to skip completed
+evaluations. Use different output files for mock and live results.
+[Grading instructions](docs/research/grading-rubric.md)
+
+The first formal S1 hybrid attempt reached fault injection. Docker container
+health checks stopped starting during the measurement window. The attempt
+contributes zero valid samples and zero misses.
+[Raw formal attempt](experiments/results/2026-12-04-formal-s1-first-pair.jsonl)
+[Formal attempt summary](experiments/results/2026-12-04-formal-s1-first-pair-summary.csv)
+[Historical operational pilot](experiments/results/2026-12-04-s1-paired-pilot.jsonl)
+All five RCA modes for that S1 pair were blocked because there was no frozen
+threshold evidence package.
+[RCA status records](experiments/results/2026-12-04-formal-s1-rca-blocked.jsonl)
+
+### Background jobs and coverage
+
+The jobs profile starts a worker and Celery Beat. Set
+`RELIAI_CELERY_SIGNAL_COLLECTION=true` before bringing up the backend and
+the jobs together if Beat should own collection. The normal signed-in
+diagnosis path remains available. For a queued diagnosis use
+`POST /api/v1/analysis/{incident_id}/trigger?mode=offline`, then read the
+saved output through `GET /api/v1/analysis/{incident_id}`.
+
+```powershell
+$env:RELIAI_CELERY_SIGNAL_COLLECTION='true'
+docker --context desktop-linux compose @reliaiCompose --profile jobs up -d --build backend worker beat
+$reliaiCoverage = Join-Path (Get-Location) 'experiments/results/coverage'
+New-Item -ItemType Directory -Force $reliaiCoverage | Out-Null
+$reliaiTestDatabase = "postgresql+asyncpg://reliai:password@postgres:5432/reliai_coverage_$(Get-Date -Format yyyyMMddHHmmss)_test"
+docker --context desktop-linux compose @reliaiCompose run --rm --no-deps -e "TEST_DATABASE_URL=$reliaiTestDatabase" -v "${reliaiCoverage}:/coverage-out" backend-tests sh -ec 'pip install -q -r /verification/demo-services/api-gateway/requirements.txt; cd /verification; python -m pytest tests/backend --cov=app --cov-report=term-missing --cov-report=json:/coverage-out/backend.json --cov-fail-under=81'
+```
+
+Clean-machine startup remains pending a separate Docker Desktop host free
+of ReliAI build layers and volumes. Run the documented verification startup
+there using a new Compose project.
+
+### Current offline verification
+
+The offline command passed 53 tests, including the equivalent synthetic
+observations for S1–S8, the RCA boundaries, task retry handling, and
+evaluation resume. It deselected two PostgreSQL-dependent detector checks.
+Ruff, mypy on 47 backend source files, frontend lint and build, and the
+merged Compose configuration check also passed. Runtime integration,
+signed-in browser reruns, and coverage await a healthy Docker engine.
+
+```powershell
+$env:PYTHONPATH='backend'
+$reliaiOfflineTests = @(Get-ChildItem tests -Filter 'test_*.py' -File | ForEach-Object FullName)
+python -m pytest -q -p no:cacheprovider --noconftest @reliaiOfflineTests tests/backend/test_study_detection.py -k 'not distinct_polls and not correlates_latency_across_connected_services'
+docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.verify.yml --profile jobs --profile test config --quiet
+npm --prefix frontend run lint
+npm --prefix frontend run build
+python -m ruff check backend/app experiments tests/backend/test_study_detection.py tests/backend/test_analytics.py tests/backend/test_demo.py tests/test_celery_tasks.py tests/test_grading.py tests/test_study_rca.py tests/test_evaluation_runner.py tests/e2e/verify_demo.py
+python -m mypy --config-file backend/pyproject.toml backend/app
+git diff --check
+```
+
 ## Phase checklist
 
 | Phase | Acceptance criteria and current status |
@@ -526,21 +610,24 @@ image was still building.
 | 1 · Development infrastructure | Isolated Compose startup from the current source passed using the order-service wheelhouse and cached dependency layers for the other images. |
 | 2 · Backend and PostgreSQL | Fresh migration verified to `8c713aa394b6`. The 102-test PostgreSQL suite passed, including JWT sign-in, refresh rotation, and logout. The remaining schema and auth coverage target are open. |
 | 3 · Demo services | The 34-test demo-service suite passed. The local S1–S8 smoke paths implement the faults, baselines, and recovery checks. |
-| 4 · Observability | Prometheus scrape, gateway-to-user trace storage, live gateway Redis writes, and historical log queries verified. Full observability coverage and Celery scheduling remain open. |
-| 5 · Detection | Live threshold smokes passed across S1–S8, including both S4 branches. S1 hybrid passed in a fresh project. The formal independent-alert baseline and hybrid S2–S8 are open. |
+| 4 · Observability | Prometheus scrape, gateway-to-user trace storage, live gateway Redis writes, and historical log queries verified. Celery Beat and collection tasks are implemented. Live worker and scheduler checks are pending. |
+| 5 · Detection | Live threshold smokes passed across S1–S8, including both S4 branches. S1 hybrid passed in a fresh project. The formal profile implements independent threshold alerts and hybrid scoring. Formal live acceptance remains open. |
 | 6 · Incident lifecycle | API tests verified CRUD, timeline, service history, resolution snapshots, preserved diagnosis citations, and operational analytics. The earlier workbench check verified that resolution survived reload. |
-| 7 · RCA and remediation | Offline diagnosis, saved mock diagnosis with linked citations, and engineer review passed. A structured Gemini adapter is available. Live provider verification, comparative RCA modes, and Celery are open. |
-| 8 · React dashboard | Signed-in investigation, dashboard, service, metrics, live logs, analytics, and saved diagnosis views passed browser checks. The remaining roadmap views are open. |
-| 9 · Topology and graph analytics | The live browser check verified topology navigation and the heat map. An Edge fixture verified the critical edge and health color, and PostgreSQL tests verified heat map aggregates. The SLO compliance view remains open. |
-| 10 · Evaluation | The smoke runner, isolated trial runner, and detection CSV exporter work locally. Two S1 pilot observations were recorded. The full 80 detection and 200 RCA evaluations and blind grading are open. |
-| 11 · Testing | The latest 27 affected PostgreSQL regressions, 34 demo-service integration tests, frontend build, and all three signed-in browser workflows passed. The backend coverage target remains open. |
+| 7 · RCA and remediation | Offline diagnosis, saved mock diagnosis with linked citations, and engineer review passed. Comparative evidence ablations, bounded agent tools, and a queued diagnosis endpoint are implemented. Live Gemini and queued diagnosis verification remain open. |
+| 8 · React dashboard | Signed-in investigation, dashboard, service, metrics, live logs, analytics, and saved diagnosis views passed earlier browser checks. The experiments list is implemented and awaits its signed-in rerun. |
+| 9 · Topology and graph analytics | Signed-in topology navigation, heat map, and heat-map aggregates passed earlier checks. The SLO table is implemented. Its PostgreSQL and browser checks are pending. |
+| 10 · Evaluation | Two historical S1 pilot observations were recorded. The formal runner, raw exports, mock-compatible RCA runner, blind-packet generator, and kappa calculation are available. The formal 80 and 200 run matrices and independent grades remain open. |
+| 11 · Testing | Current offline verification passed 53 tests. The previous checkpoint passed 27 affected PostgreSQL regressions, 34 demo-service integration tests, and all three signed-in browser workflows. The updated live suites and backend coverage target remain open. |
 | 12 · Deployment | Packaged Compose readiness passed on a fresh isolated project after startup retries. Clean-machine validation remains open. |
-| 13 · Documentation | Setup and walkthroughs present. Verified demo and final academic documentation remain open. |
+| 13 · Documentation | Setup, walkthroughs, six diagrams, and draft Chapters 3–5 are available. Final academic review and completion of Chapter 5's formal results remain open. |
 
 - [System architecture](docs/architecture/system-architecture.md)
 - [Technical decisions](docs/architecture/technical-decisions.md)
 - [Development roadmap](docs/architecture/development-roadmap.md)
 - [Evaluation plan](docs/research/evaluation-plan.md)
+- [Dissertation Chapter 3 · System design](docs/research/chapter-3-design.md)
+- [Dissertation Chapter 4 · Implementation](docs/research/chapter-4-implementation.md)
+- [Dissertation Chapter 5 · Results](docs/research/chapter-5-results.md)
 - [Frontend design system](docs/frontend/design-system.md)
 
 **JECRC University · B.Tech CSE · 2026–2027**

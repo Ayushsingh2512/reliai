@@ -509,6 +509,44 @@ These are single-run observations. The planned repeated study remains open.
 [Raw pilot](../../experiments/results/2026-12-04-s1-paired-pilot.jsonl)
 [Pilot CSV](../../experiments/results/2026-12-04-s1-paired-pilot-summary.csv)
 
+### Formal execution and status
+
+The formal profile evaluates §6.1 independently and runs the §6.2 correlation
+configuration against the same gateway workload. A trial uses a 110-second
+healthy baseline, 10-second collection interval, and 600-second observation
+window. Seed `20261204` fixes scenario order and detector order within each pair.
+The S4 condition applies both faults and records each branch separately. A
+completed S4 trial requires both branches to detect the fault, and its
+trial-level time is the slower branch. Alert IDs are counted once per trial.
+
+The formal S1 attempt reached fault injection in the hybrid condition. Docker
+could no longer start several container health checks during the observation
+window. PostgreSQL, Redis, the backend, and order-service reported unhealthy.
+The runner recorded one failed hybrid attempt and a 950-second subprocess
+deadline. The independent threshold condition was interrupted before it
+produced a result. The file contains zero valid detection samples and zero
+measured misses.
+[Formal S1 attempt manifest](../../experiments/results/2026-12-04-formal-s1-first-pair.jsonl)
+
+Use the [formal study commands](../../README.md#formal-study-commands) to run or
+resume the study against the current built images. The current runner persists
+its settings and raw outcomes in JSONL on the host, with the trial's observed
+signals and incidents persisted in its isolated PostgreSQL database. The
+planned `experiment_runs` API lifecycle and full §7.1 export are still open.
+Qualifying misses require an observed fault and a completed measurement window.
+Failed setup, failed workload, and partial windows are reported separately.
+
+The comparative RCA runner freezes one evidence package for each usable
+threshold trial and applies the same package to all five conditions. Use the
+mock provider to verify input boundaries and tool limits. The configured key
+is a placeholder, so there are no live Gemini results. Formal RCA timing,
+blind packets from formal outputs, accuracy, and paired agreement are pending.
+All five conditions for the attempted S1 pair were blocked by the missing
+threshold evidence package.
+[Raw S1 RCA statuses](../../experiments/results/2026-12-04-formal-s1-rca-blocked.jsonl)
+The [rubric and packet procedure](grading-rubric.md) describe how to grade
+completed outputs independently and compute agreement.
+
 **Reset steps for an environment reused between comparative runs:**
 
 ```
@@ -637,8 +675,9 @@ severity_weight: CRITICAL=1.0, HIGH=0.75, MEDIUM=0.5, LOW=0.25
 
 ## 7. Data Collection & Storage
 
-All experiment data is stored in PostgreSQL `experiment_runs` table.
-All timing fields stored as TIMESTAMPTZ for precision.
+The planned API stores experiment runs in PostgreSQL with TIMESTAMPTZ timing
+fields. The current local runner stores raw trial records in JSONL with UTC
+timestamps, exports detector summaries to CSV, and retains the trial databases.
 
 ### 7.1 Export Format
 
