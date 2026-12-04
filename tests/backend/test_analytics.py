@@ -41,6 +41,12 @@ async def test_incident_history_and_resolution_metrics_deduplicate_linked_signal
         assert frequency.status_code == 200, frequency.text
         assert len(frequency.json()) == 2
         assert next(item for item in frequency.json() if item["day"] == incident.detected_at.date().isoformat())["count"] >= 1
+        service_days = await client.get("/api/v1/analytics/service-incidents?days=2", headers=viewer_headers)
+        assert service_days.status_code == 200, service_days.text
+        assert [row for row in service_days.json() if row["service_id"] == str(service.id)] == [{
+            "service_id": str(service.id), "day": incident.detected_at.date().isoformat(),
+            "count": 1, "high_or_critical": 1,
+        }]
     finally:
         await db_session.delete(incident)
         await db_session.delete(service)

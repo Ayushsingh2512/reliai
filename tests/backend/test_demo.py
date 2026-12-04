@@ -1,12 +1,14 @@
 import pytest
-from app.config import settings
 from httpx import AsyncClient
 from pytest import MonkeyPatch
+
+from app.config import settings
 
 
 @pytest.mark.asyncio
 async def test_s1_investigation_persists(
     client: AsyncClient, monkeypatch: MonkeyPatch, viewer_headers: dict[str, str],
+    engineer_headers: dict[str, str],
 ) -> None:
     monkeypatch.setattr(settings, "environment", "development")
     monkeypatch.setattr(settings, "demo_enabled", False)
@@ -40,6 +42,16 @@ async def test_s1_investigation_persists(
 
     samples = (await client.get(root, headers=viewer_headers)).json()
     assert any(row["id"] == incident_id and row["status"] == "ANALYSED" for row in samples)
+
+    incident_path = f"/api/v1/incidents/{incident_id}"
+    for _ in range(2):
+        resolved = await client.post(f"{incident_path}/resolve", headers=engineer_headers)
+        assert resolved.status_code == 200 and resolved.json()["status"] == "RESOLVED"
+    signals = (await client.get(f"{incident_path}/signals", headers=viewer_headers)).json()
+    snapshot, = [row for row in signals["logs"] if row["entries"][0].get("event") == "INCIDENT_RESOLVED"]
+    assert snapshot["entries"][0]["actor"].startswith("engineer-")
+    saved = (await client.get(investigation, headers=viewer_headers)).json()
+    assert saved["evidence"] == before["evidence"] and saved["diagnosis"] == result
 
 
 @pytest.mark.asyncio
