@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -17,6 +18,7 @@ from app.models.signal import LogSnapshot
 
 router = APIRouter(tags=["logs"])
 Database = Annotated[AsyncSession, Depends(get_db)]
+logger = logging.getLogger(__name__)
 
 
 class LogBatch(BaseModel):
@@ -46,6 +48,7 @@ async def ingest_logs(payload: LogBatch, db: Database) -> dict[str, int]:
         async with open_log_buffer(settings.redis_url) as cache:
             return {"accepted": await append_logs(cache, service.id, payload.entries)}
     except RedisError as exc:
+        logger.warning("Redis log ingestion failed for %s (%s)", service.name, type(exc).__name__)
         raise HTTPException(status_code=503, detail="Redis log buffer unavailable") from exc
 
 
@@ -79,7 +82,7 @@ async def query_logs(
                         lines.setdefault(entry.id, LogLine(id=entry.id, timestamp=entry.timestamp,
                                                            level=entry.level, message=entry.message, source="redis"))
                 available = True
-        except RedisError:
-            pass
+        except RedisError as exc:
+            logger.warning("Redis logs unavailable for %s (%s)", node.name, type(exc).__name__)
     return LogQueryResponse(items=sorted(lines.values(), key=lambda line: (line.timestamp, line.id), reverse=True)[:limit],
                             buffer_available=available)
