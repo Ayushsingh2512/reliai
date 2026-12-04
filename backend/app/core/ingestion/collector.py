@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import Any, TypeGuard, cast
 
 import httpx
@@ -26,7 +27,25 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
-from app.core.detection import detect_http_5xx
+from app.core.detection import (
+    DB_LATENCY_EVIDENCE,
+    HEALTH_EVIDENCE,
+    LAST_SLOW_REQUEST,
+    MEMORY_EVIDENCE,
+    POOL_EVIDENCE,
+    REDIS_EVIDENCE,
+    USER_DEPENDENCY_RATE,
+    causal_dependency_rate,
+    detect_cascade,
+    detect_db_latency,
+    detect_db_pool_pressure,
+    detect_http_5xx,
+    detect_latency,
+    detect_memory_pressure,
+    detect_redis_failure,
+    detect_user_unavailable,
+    redis_fault_rate,
+)
 from app.core.ingestion.metric_scraper import (
     HTTP_WINDOW_SECONDS,
     PrometheusUnavailable,
@@ -103,6 +122,8 @@ class SignalCollector:
         *,
         service_name: str = "order-service",
         base_url: str | None = None,
+        metrics_path: str = "/metrics",
+        collect_logs: bool = True,
         token: str | None = None,
         interval_seconds: int | None = None,
         log_limit: int | None = None,
@@ -117,6 +138,8 @@ class SignalCollector:
     ) -> None:
         self.service_name = service_name
         self.base_url = (base_url or settings.order_service_url).rstrip("/")
+        self._metrics_path = metrics_path
+        self._reads_logs = collect_logs
         self.token = settings.chaos_token if token is None else token
         self.interval_seconds = max(
             1, interval_seconds or settings.collector_interval_seconds
@@ -239,23 +262,42 @@ class SignalCollector:
             await session.refresh(snapshot)
 
         stored = duplicates = 0
-        try:
-            stored, duplicates = await self._collect_logs(service_id)
-        except (httpx.HTTPError, TypeError, ValueError) as exc:
-            # Metrics already committed; a log read failure is not fatal.
-            logger.warning(
-                "collector: log read failed for %s: %s", self.service_name, exc
-            )
+        if self._reads_logs:
+            try:
+                stored, duplicates = await self._collect_logs(service_id)
+            except (httpx.HTTPError, TypeError, ValueError) as exc:
+                logger.warning("collector: log read failed for %s: %s", self.service_name, exc)
+
+        if (self._automatic_detection and self.service_name == "user-service"
+                and self._detection_mode is DetectionMode.THRESHOLD_ONLY):
+            async with self._session_factory() as session:
+                dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
+                await detect_db_latency(session, snapshot, dedup_seconds, service_name=self.service_name)
+                await session.commit()
 
         if self._automatic_detection and self.service_name == "order-service":
             async with self._session_factory() as session:
-                if self._detection_mode is DetectionMode.HYBRID_CORRELATION:
+                causal_rate = causal_dependency_rate(snapshot)
+                if self._detection_mode is DetectionMode.HYBRID_CORRELATION or causal_rate is not None:
                     await self._collect_peer_metrics(session, snapshot.timestamp)
-                await detect_http_5xx(
-                    session, snapshot, self.interval_seconds,
-                    max(settings.dedup_window_seconds, 2 * self.interval_seconds),
-                    self._detection_mode,
-                )
+                dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
+                threshold_only = self._detection_mode is DetectionMode.THRESHOLD_ONLY
+                redis_failure = threshold_only and redis_fault_rate(snapshot) is not None
+                upstream_failure = threshold_only and causal_rate is not None
+                pool_pressure = await detect_db_pool_pressure(session, snapshot, dedup_seconds) if threshold_only else None
+                if redis_failure:
+                    await detect_redis_failure(session, snapshot, dedup_seconds)
+                elif upstream_failure:
+                    await detect_cascade(session, snapshot, dedup_seconds)
+                elif pool_pressure is None:
+                    await detect_http_5xx(
+                        session, snapshot, self.interval_seconds, dedup_seconds, self._detection_mode,
+                    )
+                if threshold_only and pool_pressure is None:
+                    memory_pressure = await detect_memory_pressure(session, snapshot, dedup_seconds)
+                    database_latency = await detect_db_latency(session, snapshot, dedup_seconds)
+                    if not (redis_failure or upstream_failure or memory_pressure or database_latency):
+                        await detect_latency(session, snapshot, self.interval_seconds, dedup_seconds)
                 await session.commit()
 
         await self._maybe_cleanup()
@@ -298,7 +340,7 @@ class SignalCollector:
             return result.scalar_one_or_none()
 
     async def _fetch_metrics(self) -> dict[str, Any]:
-        response = await self._client.get("/metrics")
+        response = await self._client.get(self._metrics_path)
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict):
@@ -321,11 +363,31 @@ class SignalCollector:
             return float(value)
 
         error_rate = number("error_rate")
+        p99 = payload.get("p99_ms")
+        pool_available = payload.get(POOL_EVIDENCE)
+        labels: dict[str, object] = {"collector": "signal", "service": self.service_name}
+        if type(pool_available) is int and pool_available >= 0:
+            labels[POOL_EVIDENCE] = pool_available
+        query_p99 = payload.get(DB_LATENCY_EVIDENCE)
+        if _is_number(query_p99) and query_p99 >= 0 and isfinite(query_p99):
+            labels[DB_LATENCY_EVIDENCE] = query_p99
+        last_slow_request = payload.get(LAST_SLOW_REQUEST)
+        if _is_number(last_slow_request) and isfinite(last_slow_request) and last_slow_request >= 0:
+            labels[LAST_SLOW_REQUEST] = last_slow_request
+        redis_rate = payload.get(REDIS_EVIDENCE)
+        if _is_number(redis_rate) and 0 <= redis_rate <= 1:
+            labels[REDIS_EVIDENCE] = redis_rate
+        dependency_rate = payload.get(USER_DEPENDENCY_RATE)
+        if _is_number(dependency_rate) and 0 <= dependency_rate <= 1:
+            labels[USER_DEPENDENCY_RATE] = dependency_rate
+        resident_bytes = payload.get(MEMORY_EVIDENCE)
+        if type(resident_bytes) is int and resident_bytes >= 0:
+            labels[MEMORY_EVIDENCE] = resident_bytes
         return MetricSnapshot(
             service_id=service_id,
             incident_id=None,
             metric_name=METRIC_NAME,
-            metric_labels={"collector": "signal", "service": self.service_name},
+            metric_labels=labels,
             value=error_rate,
             timestamp=_parse_iso(payload.get("timestamp")) or self._now(),
             window_seconds=count("window_seconds"),
@@ -334,6 +396,7 @@ class SignalCollector:
             error_rate=error_rate,
             p50_ms=number("p50_ms"),
             p95_ms=number("p95_ms"),
+            p99_ms=float(p99) if _is_number(p99) and 0 <= p99 and isfinite(p99) else None,
             collection_status=OK_STATUS,
         )
 
@@ -341,6 +404,14 @@ class SignalCollector:
         self, service_id: uuid.UUID, exc: Exception
     ) -> PollResult:
         message = f"{type(exc).__name__}: {exc}"[:2000]
+        health_unavailable = False
+        if (self._automatic_detection and self.service_name == "user-service"
+                and self._detection_mode is DetectionMode.THRESHOLD_ONLY):
+            try:
+                health = await self._client.get("/health")
+                health_unavailable = health.status_code >= 500
+            except httpx.RequestError:
+                health_unavailable = True
         snapshot = MetricSnapshot(
             service_id=service_id,
             incident_id=None,
@@ -351,9 +422,15 @@ class SignalCollector:
             collection_status=ERROR_STATUS,
             error_message=message,
         )
+        if health_unavailable:
+            snapshot.metric_labels = {**(snapshot.metric_labels or {}), HEALTH_EVIDENCE: 0}
         try:
             async with self._session_factory() as session:
                 session.add(snapshot)
+                if health_unavailable:
+                    await session.flush()
+                    dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
+                    await detect_user_unavailable(session, snapshot, self.interval_seconds, dedup_seconds)
                 await session.commit()
                 await session.refresh(snapshot)
         except Exception as db_exc:  # noqa: BLE001 - database may be down too
