@@ -1,8 +1,12 @@
+from types import SimpleNamespace
+from uuid import UUID
+
 import pytest
+from app.config import settings
+from app.core.diagnosis_provider import ProviderMode
+from app.tasks import celery_app, diagnose
 from httpx import AsyncClient
 from pytest import MonkeyPatch
-
-from app.config import settings
 
 
 @pytest.mark.asyncio
@@ -75,6 +79,33 @@ async def test_mock_diagnosis_persists_citations_with_mode_label(client, viewer_
     assert record["is_mock"] and record["rca_mode"] == "RCA_AI"
     cited = await client.get(f"/api/v1/analysis/{incident_id}/evidence", headers=viewer_headers)
     assert cited.json() == result["evidence_used"]
+
+
+@pytest.mark.asyncio
+async def test_queued_diagnosis_persists_once_after_redelivery(client, viewer_headers, monkeypatch):
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "demo_enabled", True)
+    jobs = []
+
+    def publish(task, *, args):
+        jobs.append((task, args))
+        return SimpleNamespace(id="test-job")
+
+    monkeypatch.setattr(celery_app, "send_task", publish)
+    incident_id = (await client.post("/api/v1/demo/incidents", headers=viewer_headers)).json()["id"]
+    path = f"/api/v1/analysis/{incident_id}"
+    assert (await client.post(f"{path}/trigger")).status_code == 401
+    trigger = await client.post(f"{path}/trigger", headers=viewer_headers)
+    assert trigger.status_code == 202 and trigger.json()["task_id"] == "test-job"
+    assert jobs == [("reliai.run_diagnosis", [incident_id, "offline"])]
+    assert (await client.get(path, headers=viewer_headers)).status_code == 404
+
+    first = await diagnose(UUID(incident_id), ProviderMode.OFFLINE)
+    assert await diagnose(UUID(incident_id), ProviderMode.OFFLINE) == first
+    saved = await client.get(path, headers=viewer_headers)
+    assert saved.status_code == 200 and saved.json()["evidence_used"] == first["evidence_used"]
+    analyses = (await client.get("/api/v1/analysis", headers=viewer_headers)).json()
+    assert len([item for item in analyses if item["incident_id"] == incident_id]) == 1
 
 
 @pytest.mark.asyncio

@@ -218,10 +218,15 @@ def verify_monitoring(page: Page, gateway: str) -> None:
     expect(page.locator("meter")).to_have_count(7)
     expect(page.get_by_role("heading", name="Incidents by service and day")).to_be_visible()
     expect(page.locator(".heatmap").get_by_role("rowheader", name="order-service", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="SLO compliance")).to_be_visible()
+    expect(page.get_by_role("columnheader", name="Observed windows")).to_be_visible()
 
     navigation.get_by_role("link", name="Diagnoses", exact=True).click()
     expect(page.get_by_role("heading", name="Saved diagnoses")).to_be_visible()
     expect(page.get_by_role("alert")).to_have_count(0)
+    navigation.get_by_role("link", name="Experiments", exact=True).click()
+    expect(page.get_by_role("heading", name="Experiments", exact=True)).to_be_visible()
+    expect(page.get_by_role("cell", name="S1", exact=True).first).to_be_visible()
     print("Verified dashboard, topology, analytics, and diagnoses in the browser", flush=True)
 
     def gateway_request() -> bool | None:

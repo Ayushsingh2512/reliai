@@ -2,10 +2,33 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-
 from app.models.incident import Incident, IncidentStatus, Severity
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import Service, ServiceType
+
+
+@pytest.mark.asyncio
+async def test_slo_requires_both_objectives_and_excludes_idle_windows(client, viewer_headers, db_session):
+    service = Service(name=f"slo-{uuid4()}", service_type=ServiceType.API.value)
+    db_session.add(service)
+    await db_session.flush()
+    now = datetime.now(UTC).replace(tzinfo=None)
+    db_session.add_all([
+        MetricSnapshot(service_id=service.id, timestamp=now, metric_name="http_metrics_window",
+                       metric_labels={"collector": "signal"}, collection_status="ok", request_count=count,
+                       error_rate=rate, p99_ms=p99)
+        for count, rate, p99 in ((100, 0.001, 500), (100, 0, 501), (100, 0.01, 200), (0, 0, 0))
+    ])
+    await db_session.commit()
+    try:
+        response = await client.get("/api/v1/analytics/slo", headers=viewer_headers)
+        assert response.status_code == 200, response.text
+        result = next(item for item in response.json() if item["service"] == service.name)
+        assert result["observed_windows"] == 3
+        assert result["compliant_windows"] == 1
+    finally:
+        await db_session.delete(service)
+        await db_session.commit()
 
 
 @pytest.mark.asyncio
