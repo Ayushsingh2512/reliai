@@ -169,15 +169,97 @@ loopback on separate ports.
 
 ```powershell
 docker --context desktop-linux info --format '{{.ServerVersion}}'
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+$env:RELIAI_VERIFY_ENV_FILE = if (Test-Path -LiteralPath .env -PathType Leaf) { '.env' } else { '.env.example' }
 $reliaiVerifyProject = 'reliai-verify-' + (Get-Date -Format 'yyyyMMddHHmmss')
-$reliaiCompose = @('-f','docker-compose.yml','-f','docker-compose.verify.yml','-p',$reliaiVerifyProject)
+$reliaiCompose = @('--env-file',$env:RELIAI_VERIFY_ENV_FILE,'-f','docker-compose.yml','-f','docker-compose.verify.yml','-p',$reliaiVerifyProject)
 docker --context desktop-linux compose @reliaiCompose up -d --build --wait --wait-timeout 240
 docker --context desktop-linux compose @reliaiCompose run --rm --no-deps backend-tests
 Invoke-RestMethod http://127.0.0.1:18001/health/db
 python -m pip install playwright
 python tests/e2e/verify_demo.py $reliaiVerifyProject
 ```
+
+Verification uses an existing `.env` file when present and falls back to
+`.env.example` when `.env` is absent or is a directory. Keep
+`RELIAI_VERIFY_ENV_FILE` set in the same PowerShell session for browser checks
+that restart the backend through Compose.
+
+### Recovering an order-service build after a PyPI failure
+
+Let the existing build exit before starting this procedure. Keep the same
+Compose project, environment file, and port settings. Download the complete
+wheel set from the Linux Python base in a separate step. A base layer in
+BuildKit's cache may still need to be pulled into the Docker image store before
+`docker run` can use it. The wheels stay in the temporary directory for reuse.
+
+```powershell
+$services = Resolve-Path -LiteralPath .\demo-services\order-service
+$pythonBase = 'python:3.11-slim'
+docker --context desktop-linux image inspect $pythonBase --format '{{.Id}}' 2>$null
+if ($LASTEXITCODE -ne 0) {
+    docker --context desktop-linux pull $pythonBase
+    if ($LASTEXITCODE -ne 0) { throw 'Could not pull the Linux Python base' }
+}
+$wheelhouse = Join-Path $env:TEMP ("reliai-order-wheels-" + (Get-Date -Format 'yyyyMMddHHmmss'))
+New-Item -ItemType Directory -Path $wheelhouse | Out-Null
+docker --context desktop-linux run --rm --pull never --mount "type=bind,source=$services,target=/source,readonly" --mount "type=bind,source=$wheelhouse,target=/wheelhouse" $pythonBase python -m pip download --only-binary=:all: --retries 8 --timeout 60 -r /source/requirements.txt -d /wheelhouse
+if ($LASTEXITCODE -ne 0) { throw 'The wheelhouse is incomplete' }
+Get-ChildItem -LiteralPath $wheelhouse -Filter '*.whl' | Get-FileHash -Algorithm SHA256 |
+    ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
+    Set-Content -LiteralPath (Join-Path $wheelhouse 'SHA256SUMS')
+$orderImages = docker --context desktop-linux compose @reliaiCompose config --images order-service
+if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the Compose images' }
+$orderImage = @($orderImages | Where-Object { $_ -match '-order-service(?::[^:]+)?$' })
+if ($orderImage.Count -ne 1) { throw 'Could not resolve the existing order-service image tag' }
+docker --context desktop-linux build --progress plain --build-context "wheelhouse=$wheelhouse" -f docker/order-offline.Dockerfile -t "$($orderImage[0])" demo-services/order-service
+```
+
+The install runs with BuildKit networking disabled and uses only the recorded
+wheel set. Keep the wheelhouse and its checksum manifest together. Build any
+missing service images separately with the existing Compose arguments, then
+start with `docker --context desktop-linux compose @reliaiCompose up -d
+--no-build --wait` to retain the offline-built order-service image.
+
+On December 4, the fallback downloaded 25 Linux wheels and exported the
+order-service image for verification project `reliai-verify-20261203234439`.
+The package installation completed with networking disabled. The remaining
+source images rebuilt using cached dependency layers. Using `.env.example`
+and loopback ports 61200–61204, the stack reached Alembic revision
+`8c713aa394b6`. The frontend, backend database check, order readiness check,
+and gateway order and user requests all returned HTTP 200.
+All four Prometheus targets were up. The Compose `backend-tests` profile
+passed 102 backend and 29 demo-service tests.
+
+The signed-in S1 sample `d4ecb1c0-1749-4601-bdbb-50f014d8c685` preserved
+its 46 ms offline diagnosis after a backend-only restart. The browser made
+zero new analysis requests. Both citations survived the restart,
+`e35f1e80-530c-49b8-8e13-85562fcf9872` and
+`e2a85a46-cdf7-485f-9d05-571823bd254c`.
+
+The signed-in detection check produced 0, 1, and 1 new incidents across three
+violating polls. HIGH incident `bbf51eed-0186-4fa4-b646-92737be7f85c`
+retained its original evidence. Its third linked poll was at
+`2026-12-04T01:14:06.057190Z`. Resolution at `2026-12-04T01:14:14.507425Z`
+survived reload. The browser observed detection **47,363 ms** after the fault.
+The signed-in monitoring rerun passed for the dashboard, live Redis logs,
+topology, analytics, and saved diagnoses. The heatmap check selects the real
+`order-service` row by exact name when the synthetic S1 row is also present.
+
+After the scenario changes, sample `5ac91dc8-7883-4ade-96d6-d01f0a5d06a9`
+kept its 19 ms offline diagnosis and citations
+`e7808787-2de2-42b1-bd7f-a6e09f296707` and
+`3d97c884-ea27-47e9-9c42-5d5552c1c20c` after a backend-only restart.
+The detector rerun produced 0, 1, and 1 incidents across three violating
+polls. Incident `e5370262-9451-4809-bc4c-0fb55af91f53` retained its first
+evidence, showed the latest poll at `2026-12-04T16:19:05.107856Z`, and
+reloaded as resolved. The monitoring browser rerun passed after scoping
+the dependency check to the graph node. The focused PostgreSQL regressions
+passed **27 tests**, the demo-service suite passed **34 tests**, and
+**12** database-independent checks passed.
+The subsequent pool and query timing fix passed **24 affected PostgreSQL
+tests** and **22 order-service tests**. Final readiness returned HTTP 200
+for the database check, workbench, checkout route, and user route. All four
+Prometheus targets were up, and the verification and pilot volumes were retained.
 
 The suite creates and migrates `reliai_acceptance_suite_test` inside the
 isolated PostgreSQL container and uses a separate database for demo-service
@@ -199,7 +281,10 @@ The Docker Linux engine reported version `29.10.1` when the command ran with
 desktop access. A fresh isolated PostgreSQL 15.19 instance reached Alembic
 revision `6ab771e57dd8`. An isolated Compose test run passed **87 backend tests**
 and **25 demo-service tests**. The backend suite also passed independently
-against a disposable PostgreSQL database. All four Prometheus scrape targets
+against a disposable PostgreSQL database. The next isolated regression run
+passed **100 backend tests** and **25 demo-service tests** after adding latency
+persistence and service health.
+All four Prometheus scrape targets
 were up. Gateway-to-user trace `745db90044804461b0de7ded69d09764` stored nine
 span references.
 
@@ -233,6 +318,16 @@ request and trace IDs. One recorded `GET /api/users/1 returned HTTP 200` at
 `2026-12-03T09:22:10.867194Z`.
 All named databases and volumes were retained.
 
+For fresh-stack diagnostics, check the backend directly at `/health/db`,
+the order database at `/ready`, and the gateway through `GET /api/orders/A100`
+before running the fault experiments. The verification gateway waits for
+order database readiness. Registration and login failures can be traced with the
+Playwright request diagnostics and `docker --context desktop-linux compose
+@reliaiCompose logs --tail 50 frontend backend order-service api-gateway`.
+Browser and proxy diagnostics print methods, paths, and failure codes without
+printing request contents. A gateway-generated 503 also logs the upstream
+transport exception type.
+
 ### Measured evaluation results
 
 The database-independent S1, threshold, correlation, and Prometheus parser
@@ -242,12 +337,17 @@ Compose configuration validation also passed. The integration rerun for
 Redis ingestion, buffer retention, service history, and operational analytics
 passed all **3 tests**. A further **6 tests** passed for hybrid incident
 creation, trace-derived topology, and diagnosis and remediation APIs.
+After the resolution and analytics changes, a focused run against a separate
+disposable PostgreSQL database passed **14 tests** covering latency evidence,
+saved diagnosis, resolution snapshots, telemetry, service health, and counts
+for the incident heat map.
 Detection accuracy,
 alert compression, and comparative provider latency remain unmeasured.
-Live Gemini verification requires a configured key. The paired study also
-requires the remaining scenario runners and blind human grading.
+Live Gemini verification requires a configured key and model. The formal
+paired study still needs the independent-alert baseline, hybrid detection
+for S2–S8, comparative RCA modes, and blind human grading.
 
-`experiments/s1_smoke.py` runs one timed S1 smoke against an isolated stack.
+`experiments/s1_smoke.py` runs one timed S1–S8 smoke against an isolated stack.
 It records the observed time until the incident is visible and the saved
 offline analysis duration. Select hybrid mode with
 `$env:RELIAI_VERIFY_DETECTION_MODE = 'HYBRID_CORRELATION'` before starting the
@@ -255,24 +355,185 @@ verification stack. Run each mode on a fresh stack for independent samples.
 
 ```powershell
 python experiments/s1_smoke.py --api http://127.0.0.1:18001 --gateway http://127.0.0.1:18080 --order http://127.0.0.1:18082 --mode HYBRID_CORRELATION --baseline-seconds 110
+python experiments/s1_smoke.py --api http://127.0.0.1:18001 --gateway http://127.0.0.1:18080 --order http://127.0.0.1:18082 --mode THRESHOLD_ONLY --scenario S2 --baseline-seconds 65 --observation-seconds 110
+python experiments/s1_smoke.py --api http://127.0.0.1:18001 --gateway http://127.0.0.1:18080 --order http://127.0.0.1:18082 --mode THRESHOLD_ONLY --scenario S3 --baseline-seconds 65 --observation-seconds 110
+python experiments/s1_smoke.py --api http://127.0.0.1:18001 --gateway http://127.0.0.1:18080 --order http://127.0.0.1:18082 --mode THRESHOLD_ONLY --scenario S4 --baseline-seconds 65 --observation-seconds 110
+Get-Content -Raw experiments/s1_smoke.py | docker --context desktop-linux compose @reliaiCompose exec -T backend python - --api http://backend:8000 --gateway http://api-gateway:8000 --order http://order-service:8000 --user http://user-service:8000 --mode THRESHOLD_ONLY --scenario S4 --s4-service user --baseline-seconds 65 --observation-seconds 110
 ```
+
+Use the same isolated project name and loopback ports selected at startup.
+Use `--s4-service both` in the in-container S4 command to start the two
+service-specific query faults after both baseline windows pass.
+The S5 and S6 smoke commands use the local Docker CLI to stop and restart
+only the order snapshot cache or user service, respectively. S7 requests a
+checkout with user details and injects lookup failures while the user
+service health endpoint remains available. S8 uses the verification profile's
+768 MiB order-service limit and measures actual process RSS during a bounded
+480 MiB allocation and controlled request slowdown.
+
+```powershell
+python experiments/s1_smoke.py --api http://127.0.0.1:61200 --gateway http://127.0.0.1:61202 --order http://127.0.0.1:61203 --mode THRESHOLD_ONLY --scenario S5 --compose-project reliai-verify-20261203234439 --baseline-seconds 65 --observation-seconds 150
+python experiments/s1_smoke.py --api http://127.0.0.1:61200 --gateway http://127.0.0.1:61202 --order http://127.0.0.1:61203 --mode THRESHOLD_ONLY --scenario S6 --compose-project reliai-verify-20261203234439 --baseline-seconds 65 --observation-seconds 150
+Get-Content -Raw experiments/s1_smoke.py | docker --context desktop-linux compose @reliaiCompose exec -T backend python - --api http://backend:8000 --gateway http://api-gateway:8000 --order http://order-service:8000 --user http://user-service:8000 --mode THRESHOLD_ONLY --scenario S7 --baseline-seconds 65 --observation-seconds 150
+Get-Content -Raw experiments/s1_smoke.py | docker --context desktop-linux compose @reliaiCompose exec -T backend python - --api http://backend:8000 --gateway http://api-gateway:8000 --order http://order-service:8000 --mode THRESHOLD_ONLY --scenario S8 --baseline-seconds 65 --observation-seconds 150
+```
+
+The detection study runner reuses built image IDs and gives each trial its
+own project, ports, database, Redis data, and metric baseline. It saves one
+JSON Lines record per attempted or blocked condition and stops each trial
+project after recording its outcome. The default schedule requests five
+repetitions per detection condition.
+
+```powershell
+python experiments/runner.py --image-project reliai-verify-20261203234439 --seed 20261204 --output experiments/results/detection-trials.jsonl
+python experiments/analysis/results_analysis.py experiments/results/detection-trials.jsonl --csv experiments/results/detection-summary.csv
+```
+
+The isolated S1 pilot used seed `20261204`, a 110-second healthy baseline,
+10-second collection intervals, and one trial per mode. Threshold detection
+opened one incident after **19,467 ms**. Hybrid detection opened one incident
+after **19,478 ms**, with a correlation score of **0.6533**. Each trial used
+fresh PostgreSQL and Redis volumes and saved its diagnosis and resolution.
+This is a pipeline verification with two detection observations. The
+five-repetition matrix, the independent threshold baseline in the evaluation
+plan, hybrid S2–S8, and comparative RCA grading remain open.
+[Raw pilot measurements](experiments/results/2026-12-04-s1-paired-pilot.jsonl)
+[Pilot CSV](experiments/results/2026-12-04-s1-paired-pilot-summary.csv)
+
+One S2 threshold smoke recorded 30 healthy baseline requests. An injected
+3-second order delay produced HIGH incident `fca3fd55-e7a9-45cb-8c09-672412ec7e8e`
+in **42,493 ms** at the verification stack's 20-second polling cadence. The two
+linked p99 measurements were **3,099.85 ms** and **3,174.41 ms**. Recorded evidence
+IDs were `911ebc62-9e05-4300-89b8-c63a885f9d27` and
+`f61d60e3-98a0-4840-89f9-4e8537bed864`.
+The isolated runtime database reported Alembic revision `8c713aa394b6`,
+which adds p99 latency to the persisted metric snapshots.
+S3 reserves the isolated order service's PostgreSQL connection slots until the
+fault expires or is cleared. The smoke observes the resulting HTTP 503 and checks
+for a HIGH incident with a linked `db_connection_pool_available` measurement.
+Separate PostgreSQL checks passed **19 backend tests** and **18 order-service
+tests**, including one that filled the real connection pool, observed HTTP 503,
+cleared the fault, and verified that requests recovered.
+The first live S3 attempt stopped at its healthy baseline. On December 4, a
+live rerun in `reliai-verify-20261203234439` passed after **24 healthy gateway
+requests**. The detector recorded HIGH incident
+`f6e72805-3fc8-4500-a83f-cc9888348eb2` **15,114 ms** after injection, and the
+runner observed it after **19,429 ms**. Two zero-slot readings
+(`b79fc680-6632-442a-baec-8a8648ca3521`,
+`e0d95589-0b75-4621-8aee-9e4a1c9335c9`) linked to the same incident.
+Clearing the fault restored 15 available slots and HTTP 200, and the
+incident was resolved. The smoke retries the idempotent clear if its first
+network response is lost.
+
+The latest S3 rerun separated connection checkout from SQL execution timing.
+It recorded one HIGH incident, `6151f09c-6e5e-45b8-97f9-711dd09bfc62`,
+in **7,332 ms** after 32 healthy requests. Both cited polls recorded zero
+available connections. All 15 slots recovered, and the PostgreSQL diagnosis
+and resolution were reloaded.
+[Raw S3 rerun](experiments/results/2026-12-04-s3-compatibility-smoke.json)
+
+The S4 runner supports order-service and user-service as separate branches.
+Each injects a bounded delay in PostgreSQL, measures database and request p99
+separately, and cites those measurements in the offline diagnosis. The
+user-service command runs from the backend container to reach the internal
+service without publishing its fault-control endpoint. One live order-service run
+recorded **30 healthy requests** before the fault. The detector recorded HIGH
+incident `65caa6f9-3606-443a-9d9d-6d2b27c6af9f` after **18,318 ms**, and the
+runner observed it after **23,426 ms**. The cited PostgreSQL query p99 was
+**3,039.04 ms** (`8a282a40-36e5-4c4b-8aea-e8bb1834cde0`). The offline
+diagnosis identified PostgreSQL and took **18 ms**. The gateway request took
+**22 ms** after the fault cleared, and the incident was resolved.
+
+The S4 user-service branch passed after **31 healthy requests**. HIGH
+incident `b020e6ec-9cb9-4e0b-b05d-e5225fd64528` was detected after
+**13,981 ms** and became visible to the smoke runner after **17,726 ms**.
+The next poll kept the same incident and retained its original evidence.
+The offline diagnosis took **47 ms**, identified PostgreSQL as the affected
+dependency, and cited both polls. Query p99 reached **2,459.36 ms** and
+returned to **1.16 ms** after cleanup. The recovered gateway request took
+**156 ms**. Resolution and the saved diagnosis were both reloaded.
+[Raw S4 user-service measurements](experiments/results/2026-12-04-s4-user-threshold-smoke.json)
+
+The corrected joint S4 smoke armed both query faults within 56 ms. It
+detected order-service after **16,985 ms** and user-service after
+**16,968 ms**, with one incident per service. The measured query p99
+values reached **3,039.76 ms** and **2,230.37 ms**, respectively.
+Both offline diagnoses cited PostgreSQL measurements, retained their
+first evidence, and persisted after recovery and resolution.
+[Raw joint S4 measurements](experiments/results/2026-12-04-s4-compatibility-smoke.json)
+
+S5 passed after the collector stopped opening a separate latency incident
+for the same cache failure. The rerun recorded one HIGH incident,
+`5da7501f-1223-4408-ad8e-4c19940534d0`, after **5,048 ms** and 30 healthy
+gateway requests. Redis operation errors reached **40%**. The incident
+kept both linked polls, and the offline diagnosis cited both and identified
+Redis. After restart, the cache error rate returned to **0%**, orders
+returned HTTP 200, and resolution persisted.
+[Raw S5 measurements](experiments/results/2026-12-04-s5-threshold-smoke.json)
+
+S6 passed end to end with CRITICAL incident
+`a8a2f20d-d77b-4316-8fa2-bd6f7e6994c6` after **41,602 ms** and 29 healthy
+baseline rounds. Three failed health checks remained linked to the same
+incident. The saved diagnosis cited the first two checks and identified
+user-service unavailability. Both gateway routes and the collector
+recovered, and resolution persisted.
+[Raw S6 measurements](experiments/results/2026-12-04-s6-threshold-smoke.json)
+
+S7 produced one HIGH incident, `73bb7e7a-7f57-42c0-89b8-07b46ad07306`,
+after **23,096 ms** and 30 healthy checkouts. The first linked error rates
+were 28% at user-service, 38.46% at order-service, and 42.31% at the
+gateway. The next poll linked another reading from each service to the
+same incident. The saved offline diagnosis cited the first three readings
+and identified the user-service cascade. Checkout recovered to HTTP 200
+with the user details present, and resolution persisted.
+[Raw S7 measurements](experiments/results/2026-12-04-s7-threshold-smoke.json)
+
+S8 produced one MEDIUM incident, `9b3407a3-a4b2-4f83-9d7a-3d21a3f273c1`,
+after **9,630 ms** and 31 healthy requests. Resident memory rose from
+**90,673,152 bytes** to **593,842,176 bytes**, and request p99 reached
+**984.45 ms**. The next poll retained the original evidence. The saved
+resource-exhaustion diagnosis cited both measurements. RSS returned to
+**90,673,152 bytes**, the recovered gateway request took **66 ms**, and
+resolution persisted.
+[Raw S8 measurements](experiments/results/2026-12-04-s8-threshold-smoke.json)
+
+New hybrid S1 incidents save the contributing metric snapshot IDs, rates, and
+anomaly flags in their detection event for the smoke report.
+
+One live hybrid S1 smoke in `reliai-hybrid-20261204065531` recorded **46 healthy
+requests**. It opened incident `66143974-afc7-4855-a6f8-f315b99d3319`
+**40,593 ms** after fault injection, and the runner observed it after **41,934 ms**.
+The detector recorded a correlation score of **0.5867** and a critical
+dependency. The gateway contributed 27 requests and a 70.3704% error rate
+(`c3ea62ab-eb01-4a64-995c-db2b8cd8b9c2`). The order service contributed 27
+requests and a 70.37% error rate
+(`519038cb-d5ad-4afd-a011-91af81c2e936`). The order reading was flagged as
+anomalous. The offline diagnosis took **23 ms**, and the incident was resolved.
+This was one smoke run.
+
+The latest offline pass verified **23 tests** for S1 diagnosis, threshold
+detection, S4 query latency, correlation, and fault cleanup. Playwright launched Microsoft
+Edge using the verification script's Python interpreter. Backend Ruff and
+mypy, frontend lint and build, and the merged Compose configuration passed
+in the recorded offline checks. No live timing was recorded while the order
+image was still building.
 
 ## Phase checklist
 
 | Phase | Acceptance criteria and current status |
 | --- | --- |
 | 0 · Architecture | Blueprint, ADRs, and evaluation protocol documented. |
-| 1 · Development infrastructure | Compose and local development scaffolding present. Clean startup on the current checkout remains open. |
-| 2 · Backend and PostgreSQL | Fresh migration verified to `6ab771e57dd8`. PostgreSQL suite passed, including JWT sign-in, refresh rotation, and logout. Remaining schema and the auth coverage target remain open. |
-| 3 · Demo services | The gateway-to-order S1 crash and 25 demo-service tests passed. Remaining scenario injectors and their acceptance checks are open. |
+| 1 · Development infrastructure | Isolated Compose startup from the current source passed using the order-service wheelhouse and cached dependency layers for the other images. |
+| 2 · Backend and PostgreSQL | Fresh migration verified to `8c713aa394b6`. The 102-test PostgreSQL suite passed, including JWT sign-in, refresh rotation, and logout. The remaining schema and auth coverage target are open. |
+| 3 · Demo services | The 34-test demo-service suite passed. The local S1–S8 smoke paths implement the faults, baselines, and recovery checks. |
 | 4 · Observability | Prometheus scrape, gateway-to-user trace storage, live gateway Redis writes, and historical log queries verified. Full observability coverage and Celery scheduling remain open. |
-| 5 · Detection | The two-poll HTTP 5xx threshold browser check and PostgreSQL hybrid correlation check passed. Live hybrid acceptance and the remaining scenario rules are open. |
-| 6 · Incident lifecycle | CRUD, linked evidence, workbench resolution, timeline, comments, service history, and initial operational analytics implemented. Resolution snapshots and remaining acceptance checks are open. |
-| 7 · RCA and remediation | S1 offline, saved mock diagnosis with matching citations, and engineer review passed. A structured Gemini adapter is available. Live provider verification, the remaining rules and experimental modes, and Celery are open. |
-| 8 · React dashboard | Investigation workbench and initial dashboard, service, metrics, and log views implemented. Remaining views and full browser acceptance remain open. |
-| 9 · Topology and graph analytics | Configured dependencies, observed trace edges, and a linked dependency view implemented. Interactive graph visualization, reliability heat maps, and topology evaluation remain open. |
-| 10 · Evaluation | The protocol specifies eight scenarios and 280 detection and RCA evaluations. Repeatable scenario runners and measured results remain open. |
-| 11 · Testing | Database-backed integration, frontend lint and build, and both checkpoint browser flows passed. The complete final regression sweep, remaining browser coverage, and backend coverage target are open. |
+| 5 · Detection | Live threshold smokes passed across S1–S8, including both S4 branches. S1 hybrid passed in a fresh project. The formal independent-alert baseline and hybrid S2–S8 are open. |
+| 6 · Incident lifecycle | API tests verified CRUD, timeline, service history, resolution snapshots, preserved diagnosis citations, and operational analytics. The earlier workbench check verified that resolution survived reload. |
+| 7 · RCA and remediation | Offline diagnosis, saved mock diagnosis with linked citations, and engineer review passed. A structured Gemini adapter is available. Live provider verification, comparative RCA modes, and Celery are open. |
+| 8 · React dashboard | Signed-in investigation, dashboard, service, metrics, live logs, analytics, and saved diagnosis views passed browser checks. The remaining roadmap views are open. |
+| 9 · Topology and graph analytics | The live browser check verified topology navigation and the heat map. An Edge fixture verified the critical edge and health color, and PostgreSQL tests verified heat map aggregates. The SLO compliance view remains open. |
+| 10 · Evaluation | The smoke runner, isolated trial runner, and detection CSV exporter work locally. Two S1 pilot observations were recorded. The full 80 detection and 200 RCA evaluations and blind grading are open. |
+| 11 · Testing | The latest 27 affected PostgreSQL regressions, 34 demo-service integration tests, frontend build, and all three signed-in browser workflows passed. The backend coverage target remains open. |
 | 12 · Deployment | Packaged Compose readiness passed on a fresh isolated project after startup retries. Clean-machine validation remains open. |
 | 13 · Documentation | Setup and walkthroughs present. Verified demo and final academic documentation remain open. |
 
