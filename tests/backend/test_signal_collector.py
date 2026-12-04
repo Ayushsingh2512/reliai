@@ -8,11 +8,8 @@ from typing import Any
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.config import settings
-from app.core.detection import HTTP_5XX_RULE
+from app.core.detection import HTTP_5XX_RULE, POOL_RULE, REDIS_RULE
 from app.core.ingestion.collector import (
     ERROR_STATUS,
     METRIC_NAME,
@@ -24,6 +21,8 @@ from app.database import AsyncSessionLocal
 from app.models.incident import Incident
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import Service, ServiceType
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 pytestmark = pytest.mark.asyncio
 
@@ -154,6 +153,45 @@ async def _logs(db_session: AsyncSession, service_id: uuid.UUID) -> list[LogSnap
         .order_by(LogSnapshot.window_start)
     )
     return list((await db_session.execute(stmt)).scalars().all())
+
+
+@pytest.mark.parametrize(("labels", "rule", "error"), [
+    ({"redis_operations_error_rate": 0.25}, REDIS_RULE, "status 503"),
+    ({"db_connection_pool_available": 0, "db_query_p99_ms": 1400}, POOL_RULE, "injected pool_saturation"),
+])
+async def test_dependency_errors_with_slow_requests_open_only_specific_incident(
+    db_session: AsyncSession, collector_service: Service, monkeypatch: pytest.MonkeyPatch,
+    labels: dict, rule: str, error: str,
+) -> None:
+    timestamp = _now()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        entry = {**log_entry(status=503), "timestamp": timestamp.isoformat(), "error": error}
+        return make_handler(
+            metrics=metrics_payload(timestamp=timestamp.isoformat(), p99_ms=1400, **labels),
+            logs=logs_payload([entry]),
+        )(request)
+
+    collector = make_collector("order-service", handler, automatic_detection=True)
+
+    async def resolve_service() -> uuid.UUID:
+        return collector_service.id
+
+    monkeypatch.setattr(collector, "_resolve_service_id", resolve_service)
+    try:
+        for _ in range(2):
+            assert (await collector.poll_once()).status == OK_STATUS
+            timestamp += timedelta(seconds=10)
+        incidents = (await db_session.scalars(select(Incident).where(
+            Incident.metric_snapshots.any(MetricSnapshot.service_id == collector_service.id),
+        ))).all()
+        assert [incident.created_by_rule for incident in incidents] == [rule]
+    finally:
+        await db_session.execute(delete(Incident).where(
+            Incident.metric_snapshots.any(MetricSnapshot.service_id == collector_service.id),
+        ))
+        await db_session.commit()
+        await collector._client.aclose()
 
 
 async def test_two_polls_create_one_investigation_and_link_collected_evidence(

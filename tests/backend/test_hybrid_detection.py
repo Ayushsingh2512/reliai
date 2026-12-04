@@ -2,9 +2,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.core.detection import detect_http_5xx
-from app.models.incident import DetectionMode, Incident
+from app.models.incident import DetectionMode, Incident, IncidentEvent
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import DependencyType, Service, ServiceDependency, ServiceType
 
@@ -52,4 +53,12 @@ async def test_hybrid_mode_creates_one_incident_for_correlated_http_spikes(db_se
     await db_session.flush()
     assert await detect_http_5xx(db_session, third, 10, 300, DetectionMode.HYBRID_CORRELATION) == incident_id
     assert third.incident_id == incident_id
+    event = await db_session.scalar(select(IncidentEvent).where(
+        IncidentEvent.incident_id == incident_id, IncidentEvent.event_type == "DETECTED",
+    ))
+    assert event is not None and event.event_metadata is not None
+    assert event.event_metadata["critical_dependency"] is True
+    signals = event.event_metadata["contributing_signals"]
+    assert {signal["service_id"] for signal in signals} == {str(caller.id), str(upstream.id)}
+    assert {signal["error_rate"] for signal in signals} == {0.4}
     await db_session.rollback()
