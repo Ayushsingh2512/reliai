@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -10,7 +10,9 @@ from sqlalchemy.orm import aliased
 
 from app.api.deps import get_current_active_user
 from app.api.routers.incidents import list_incidents
+from app.api.routers.metrics import read_metrics_summary
 from app.api.routers.signals import resolve_service
+from app.core.ingestion.metric_scraper import TargetHealth
 from app.database import get_db
 from app.models.topology import Service, ServiceDependency
 from app.models.trace import TraceSpan
@@ -46,6 +48,12 @@ class DependencyEdge(BaseModel):
 class Topology(BaseModel):
     nodes: list[ServiceNode]
     edges: list[DependencyEdge]
+
+
+class ServiceHealth(BaseModel):
+    service_id: UUID
+    status: Literal["up", "down", "unknown"]
+    targets: list[TargetHealth]
 
 
 async def load_topology(db: AsyncSession, center: UUID | None = None) -> Topology:
@@ -95,6 +103,18 @@ async def get_topology(db: Database) -> Topology:
 async def get_service_topology(service_id: str, db: Database) -> Topology:
     service = await resolve_service(db, service_id)
     return await load_topology(db, service.id)
+
+
+@router.get("/services/{service_id}/health")
+async def get_service_health(service_id: str, db: Database) -> ServiceHealth:
+    service = await resolve_service(db, service_id)
+    targets = []
+    if service.prometheus_job:
+        targets = [row for row in await read_metrics_summary() if row.job == service.prometheus_job]
+    health: Literal["up", "down", "unknown"] = "unknown"
+    if targets:
+        health = "up" if all(row.up for row in targets) else "down"
+    return ServiceHealth(service_id=service.id, status=health, targets=targets)
 
 
 @router.get("/services")
