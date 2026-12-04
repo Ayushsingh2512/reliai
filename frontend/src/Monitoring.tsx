@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { Controls, MarkerType, Position, ReactFlow } from '@xyflow/react'
+import type { Edge as FlowEdge, Node } from '@xyflow/react'
+import '@xyflow/react/dist/style.css'
 import { request } from './api'
 
 type Service = {
@@ -18,11 +21,13 @@ type Metric = {
   request_count: number | null
   error_rate: number | null
   p95_ms: number | null
+  p99_ms: number | null
   collection_status: string
 }
 type Log = { id: string; timestamp: string; level: string | null; message: string | null; source: string }
 type Incident = { id: string; title: string; severity: string; status: string; resolved_at: string | null }
 type DailyCount = { day: string; count: number }
+type ServiceDay = DailyCount & { service_id: string; high_or_critical: number }
 type Resolution = { service_id: string; service: string; resolved_incidents: number; mean_seconds: number }
 type SavedAnalysis = { incident_id: string; title: string; saved_at: string; rca_mode: string | null;
   is_mock: boolean; adjusted_confidence: number | null; analysis_duration_ms: number | null }
@@ -45,9 +50,50 @@ function dateLabel(value: string) {
   return new Date(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`).toLocaleString()
 }
 
-function Health({ service, targets }: { service: Service; targets: Target[] }) {
+function targetStatus(service: Service, targets: Target[]) {
   const rows = targets.filter((target) => target.job === service.prometheus_job)
-  return <span>{rows.length === 0 ? 'Unknown' : rows.every((row) => row.up) ? 'Up' : 'Down'}</span>
+  return rows.length === 0 ? 'Unknown' : rows.every((row) => row.up) ? 'Up' : 'Down'
+}
+
+function Health({ service, targets }: { service: Service; targets: Target[] }) {
+  return <span>{targetStatus(service, targets)}</span>
+}
+
+function DependencyGraph({ services, edges, targets }: { services: Service[]; edges: Edge[]; targets: Target[] }) {
+  const columns = [0, 0, 0]
+  const nodes: Node[] = services.map((service) => {
+    const column = service.service_type === 'gateway' ? 0 : service.service_type === 'api' ? 1 : 2
+    return {
+      id: service.id,
+      position: { x: column * 260, y: columns[column]++ * 110 },
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      className: `service-node health-${targetStatus(service, targets).toLowerCase()}`,
+      ariaLabel: service.name,
+      data: { label: <a href={`/services/${service.id}`} title={`${service.display_name || service.name} · ${service.service_type}`}>
+        {service.name}<small><Health service={service} targets={targets} /></small>
+      </a> },
+    }
+  })
+  const connections: FlowEdge[] = edges.map((edge) => {
+    const color = edge.is_critical ? '#ffc780' : '#9bb0ca'
+    return {
+      id: `${edge.source_service_id}-${edge.target_service_id}`,
+      source: edge.source_service_id, target: edge.target_service_id,
+      label: edge.dependency_type,
+      ariaLabel: `${edge.is_critical ? 'Critical ' : ''}${edge.dependency_type} dependency`,
+      markerEnd: { type: MarkerType.ArrowClosed, color },
+      style: { stroke: color, strokeWidth: edge.is_critical ? 2.5 : 1.5 },
+    }
+  })
+  return <div className="dependency-graph" role="region" aria-label="Service topology">
+    <ReactFlow
+      nodes={nodes} edges={connections} colorMode="dark" fitView
+      nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} deleteKeyCode={null}
+    >
+      <Controls showInteractive={false} />
+    </ReactFlow>
+  </div>
 }
 
 function ServiceTable({ services, targets }: { services: Service[]; targets: Target[] }) {
@@ -82,11 +128,12 @@ function Metrics({ token, service }: { token: string; service: Service | undefin
     <button onClick={() => setRangeEnd(Date.now())}>Refresh metrics</button>
     {response?.error ? <p role="alert">{response.error}</p> : !response ? <p>Loading metrics…</p>
       : response.data?.items.length ? (
-        <table><thead><tr><th>Collected</th><th>Requests</th><th>5xx rate</th><th>p95</th><th>Collection</th></tr></thead>
+        <table><thead><tr><th>Collected</th><th>Requests</th><th>5xx rate</th><th>p95</th><th>p99</th><th>Collection</th></tr></thead>
           <tbody>{response.data.items.map((row) => (
             <tr key={row.id}><td>{dateLabel(row.collected_at)}</td><td>{row.request_count ?? '—'}</td>
               <td>{row.error_rate === null ? '—' : `${(row.error_rate * 100).toFixed(1)}%`}</td>
-              <td>{row.p95_ms === null ? '—' : `${row.p95_ms.toFixed(0)} ms`}</td><td>{row.collection_status}</td></tr>
+              <td>{row.p95_ms === null ? '—' : `${row.p95_ms.toFixed(0)} ms`}</td>
+              <td>{row.p99_ms == null ? '—' : `${row.p99_ms.toFixed(0)} ms`}</td><td>{row.collection_status}</td></tr>
           ))}</tbody>
         </table>
       ) : <p className="muted">No metrics in this range.</p>}
@@ -129,10 +176,12 @@ function IncidentHistory({ rows }: { rows: Incident[] }) {
   ))}</ul> : <p className="muted">No incidents in this view.</p>
 }
 
-function Analytics({ token }: { token: string }) {
+function Analytics({ token, services }: { token: string; services: Service[] }) {
   const [days, setDays] = useState('7')
   const frequency = useResource<DailyCount[]>(`/analytics/incidents?days=${days}`, token)
   const resolution = useResource<Resolution[]>(`/analytics/mttr?days=${days}`, token)
+  const serviceIncidents = useResource<ServiceDay[]>(`/analytics/service-incidents?days=${days}`, token)
+  const serviceDays = new Map(serviceIncidents?.data?.map((row) => [`${row.service_id}/${row.day}`, row]))
   const max = Math.max(1, ...frequency?.data?.map((row) => row.count) ?? [])
   return <>
     <label className="provider">Period <select value={days} onChange={(event) => setDays(event.target.value)}>
@@ -151,6 +200,23 @@ function Analytics({ token }: { token: string }) {
           {resolution.data.map((row) => <tr key={row.service_id}><td><a href={`/services/${row.service_id}`}>{row.service}</a></td>
             <td>{row.resolved_incidents}</td><td>{(row.mean_seconds / 60).toFixed(2)} min</td></tr>)}
         </tbody></table> : <p className="muted">No resolved incidents with linked service evidence in this period.</p>}
+    </section>
+    <section><h2>Incidents by service and day</h2>
+      {serviceIncidents?.error ? <p role="alert">{serviceIncidents.error}</p>
+        : !frequency?.data || !serviceIncidents?.data ? <p>Loading service incident counts…</p>
+        : <div className="heatmap"><table>
+          <thead><tr><th scope="col">Service</th>{frequency.data.map((row) =>
+            <th scope="col" key={row.day}><time dateTime={row.day}>{row.day.slice(5)}</time></th>)}</tr></thead>
+          <tbody>{services.map((service) => <tr key={service.id}>
+            <th scope="row"><a href={`/services/${service.id}`}>{service.name}</a></th>
+            {frequency.data?.map(({ day }) => {
+              const row = serviceDays.get(`${service.id}/${day}`)
+              const count = row?.count ?? 0
+              return <td key={day} data-level={row?.high_or_critical ? 'high' : count ? 'moderate' : 'none'}
+                aria-label={`${count} incidents, ${row?.high_or_critical ?? 0} high or critical`}>{count}</td>
+            })}
+          </tr>)}</tbody>
+        </table></div>}
     </section>
   </>
 }
@@ -216,10 +282,12 @@ export default function Monitoring({ token, path }: { token: string; path: strin
       </section></>}
     {view === 'metrics' && selected && <Metrics token={token} service={selected} />}
     {view === 'logs' && selected && <Logs token={token} service={selected} />}
-    {view === 'analytics' && <Analytics token={token} />}
+    {view === 'analytics' && <Analytics token={token} services={services?.data ?? []} />}
     {view === 'ai-analysis' && <Analyses token={token} />}
     {view === 'dependencies' && (topology?.error ? <p role="alert">{topology.error}</p> : !topology ? <p>Loading topology…</p>
-      : topology.data?.edges.length ? <ul className="topology">{topology.data.nodes.filter((node) =>
+      : topology.data && topology.data.nodes.length > 0 ? <>
+      <DependencyGraph services={topology.data.nodes} edges={topology.data.edges} targets={targets} />
+      <ul className="topology">{topology.data.nodes.filter((node) =>
         topology.data?.edges.some((edge) => edge.source_service_id === node.id),
       ).map((node) => <li key={node.id}>
         <h2><a href={`/services/${node.id}`}>{node.name}</a> · <Health service={node} targets={targets} /></h2>
@@ -230,6 +298,6 @@ export default function Monitoring({ token, path }: { token: string; path: strin
             {edge.last_observed_at && <small>Traced {dateLabel(edge.last_observed_at)}</small>}
           </li>
         })}</ul>
-      </li>)}</ul> : <p className="muted">No mapped dependencies.</p>)}
+      </li>)}</ul></> : <p className="muted">No mapped dependencies.</p>)}
   </article>
 }
