@@ -4,14 +4,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.deps import RoleChecker, get_current_active_user
 from app.database import get_db
 from app.models.incident import Incident, IncidentEvent, IncidentStatus, Severity
-from app.models.signal import LogSnapshot, MetricSnapshot
+from app.models.signal import INCIDENT_RESOLUTION_LOG, LogSnapshot, MetricSnapshot
+from app.models.topology import Service
 from app.models.user import User, UserRole
 from app.schemas.incident import (
     IncidentCreate,
@@ -43,6 +44,7 @@ class EventResponse(BaseModel):
     message: str
     actor: str
     occurred_at: datetime
+    event_metadata: dict[str, object] | None = None
 
 
 @router.get("/{incident_id}/events")
@@ -140,16 +142,22 @@ async def get_incident_signals(
     _user: Annotated[User, Depends(get_current_active_user)],
 ) -> IncidentSignals:
     await _get_incident_or_404(db, incident_id)
-    metrics = await db.scalars(select(MetricSnapshot).where(MetricSnapshot.incident_id == incident_id)
-                               .order_by(MetricSnapshot.timestamp, MetricSnapshot.id).limit(100))
-    logs = await db.scalars(select(LogSnapshot).where(LogSnapshot.incident_id == incident_id)
-                            .order_by(LogSnapshot.window_start, LogSnapshot.id).limit(100))
+    metrics = await db.execute(
+        select(MetricSnapshot, Service.name).join(Service).where(MetricSnapshot.incident_id == incident_id)
+        .order_by(MetricSnapshot.timestamp, MetricSnapshot.id).limit(100)
+    )
+    logs = await db.execute(
+        select(LogSnapshot, Service.name).join(Service).where(LogSnapshot.incident_id == incident_id)
+        .order_by(LogSnapshot.window_start, LogSnapshot.id).limit(100)
+    )
     return IncidentSignals(
         metrics=[{"id": row.id, "service_id": row.service_id, "timestamp": row.timestamp,
                   "metric_name": row.metric_name, "value": row.value, "error_rate": row.error_rate,
-                  "request_count": row.request_count} for row in metrics],
+                  "request_count": row.request_count, "service": service, "p99_ms": row.p99_ms}
+                 for row, service in metrics],
         logs=[{"id": row.id, "service_id": row.service_id, "timestamp": row.window_start,
-               "level": row.level, "message": row.message, "entries": row.entries} for row in logs],
+               "level": row.level, "message": row.message, "entries": row.entries, "service": service}
+              for row, service in logs],
     )
 
 
@@ -193,7 +201,21 @@ async def update_incident(
         from_status = incident.status
         incident.status = new_status.value
         if new_status is IncidentStatus.RESOLVED:
-            incident.resolved_at = datetime.now(UTC).replace(tzinfo=None)
+            resolved_at = datetime.now(UTC).replace(tzinfo=None)
+            incident.resolved_at = resolved_at
+            services = await db.scalars(union(
+                select(MetricSnapshot.service_id).where(MetricSnapshot.incident_id == incident.id),
+                select(LogSnapshot.service_id).where(LogSnapshot.incident_id == incident.id),
+            ))
+            message = "Incident marked resolved"
+            db.add_all([
+                LogSnapshot(
+                    incident_id=incident.id, service_id=service_id,
+                    window_start=resolved_at, window_end=resolved_at,
+                    entry_count=1, level="INFO", message=message,
+                    entries=[{"event": INCIDENT_RESOLUTION_LOG, "actor": user.email, "message": message}],
+                ) for service_id in services
+            ])
         else:
             incident.resolved_at = None
         db.add(IncidentEvent(
