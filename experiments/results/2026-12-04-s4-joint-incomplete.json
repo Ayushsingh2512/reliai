@@ -1,0 +1,36 @@
+{
+  "scenario": "S4",
+  "mode": "THRESHOLD_ONLY",
+  "status": "incomplete",
+  "project": "reliai-verify-20261203234439",
+  "branches": [
+    {
+      "service": "order-service",
+      "healthy_requests": 29,
+      "injected_at": "2026-12-04T16:24:11.680317+00:00",
+      "new_incident_id": null,
+      "observation_seconds": 150,
+      "existing_incident_id": "7e9e458c-0d08-4ade-a7aa-6acd7bcdf7d7",
+      "first_joint_query_p99_ms": 4113.58,
+      "first_joint_request_p99_ms": 4226.99,
+      "notes": "The collector attached the joint order evidence to a database-query incident created during the preceding S3 pool exhaustion check. The run did not open a new order-service incident."
+    },
+    {
+      "service": "user-service",
+      "healthy_requests": 29,
+      "injected_at": "2026-12-04T16:24:12.132895+00:00",
+      "incident_id": "e56e373d-ec85-40a8-929f-e172d97e2c6e",
+      "detection_ms": 3110,
+      "observed_detection_ms": 8405,
+      "db_query_p99_ms": 2618.7,
+      "request_p99_ms": 2633.26,
+      "recovered_query_p99_ms": 1.65,
+      "recovered_request_ms": 69,
+      "citations": [
+        "a6baabb8-b67e-46d4-a6a7-98b3b2337cd3",
+        "2381961a-5b59-4dc3-b75a-7e441eb95558"
+      ],
+      "final_status": "RESOLVED"
+    }
+  ]
+}

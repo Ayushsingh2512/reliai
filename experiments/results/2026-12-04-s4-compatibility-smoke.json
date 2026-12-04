@@ -1,0 +1,93 @@
+{
+  "scenario": "S4",
+  "mode": "THRESHOLD_ONLY",
+  "branches": [
+    {
+      "scenario": "S4",
+      "mode": "THRESHOLD_ONLY",
+      "incident_id": "b951db8b-b964-449c-879a-eabe65e62120",
+      "incident_severity": "HIGH",
+      "incident_count": 2,
+      "additional_incident_ids": [
+        "a6d22762-df74-4b25-b01a-5a8850ede538"
+      ],
+      "acceptance_passed": true,
+      "final_status": "RESOLVED",
+      "saved_diagnosis_verified": true,
+      "healthy_requests": 32,
+      "observed_detection_ms": 19039,
+      "additional_baseline_incident_ids": [],
+      "injected_at": "2026-12-04T16:37:21.064290+00:00",
+      "detected_at": "2026-12-04T16:37:38.049744+00:00",
+      "detection_ms": 16985,
+      "correlation_score": null,
+      "service": "order-service",
+      "affected_component": "postgresql",
+      "failure_type": "RESOURCE_EXHAUSTION",
+      "deduplicated": true,
+      "db_query_p99_ms": [
+        3039.76,
+        3039.76
+      ],
+      "request_p99_ms": [
+        3079.54,
+        3079.54
+      ],
+      "recovered_request_ms": 70,
+      "linked_evidence": [
+        "3dc9b85d-3e73-4df1-9c0d-a895c4b417f4",
+        "3d87c61c-16a6-49f1-91b0-02b4b3a50852"
+      ],
+      "offline_analysis_ms": 5,
+      "cited_evidence": [
+        "3dc9b85d-3e73-4df1-9c0d-a895c4b417f4",
+        "3d87c61c-16a6-49f1-91b0-02b4b3a50852"
+      ]
+    },
+    {
+      "scenario": "S4",
+      "mode": "THRESHOLD_ONLY",
+      "incident_id": "a6d22762-df74-4b25-b01a-5a8850ede538",
+      "incident_severity": "HIGH",
+      "incident_count": 2,
+      "additional_incident_ids": [
+        "b951db8b-b964-449c-879a-eabe65e62120"
+      ],
+      "acceptance_passed": true,
+      "final_status": "RESOLVED",
+      "saved_diagnosis_verified": true,
+      "healthy_requests": 31,
+      "observed_detection_ms": 20572,
+      "additional_baseline_incident_ids": [],
+      "injected_at": "2026-12-04T16:37:21.120081+00:00",
+      "detected_at": "2026-12-04T16:37:38.088332+00:00",
+      "detection_ms": 16968,
+      "correlation_score": null,
+      "service": "user-service",
+      "affected_component": "postgresql",
+      "failure_type": "RESOURCE_EXHAUSTION",
+      "deduplicated": true,
+      "db_query_p99_ms": [
+        2214.56,
+        2230.37
+      ],
+      "request_p99_ms": [
+        2244.16,
+        2245.44
+      ],
+      "recovered_request_ms": 120,
+      "baseline_query_p99_ms": 14.45,
+      "recovered_query_p99_ms": 13.17,
+      "linked_evidence": [
+        "dcf6c79e-cd2e-43cb-9761-b0eb0f2ba961",
+        "e4d95581-0ec0-420e-8027-1d91b4ecdce4"
+      ],
+      "offline_analysis_ms": 48,
+      "cited_evidence": [
+        "dcf6c79e-cd2e-43cb-9761-b0eb0f2ba961",
+        "e4d95581-0ec0-420e-8027-1d91b4ecdce4"
+      ]
+    }
+  ],
+  "observed_detection_ms": 20572
+}

@@ -1,0 +1,14 @@
+{
+  "scenario": "S4",
+  "service": "user-service",
+  "status": "incomplete",
+  "exit_code": 1,
+  "stderr": [
+    "Traceback (most recent call last):",
+    "  File \"<stdin>\", line 451, in <module>",
+    "  File \"<stdin>\", line 444, in main",
+    "  File \"<stdin>\", line 156, in measure",
+    "RuntimeError: The healthy baseline produced incidents: ['f97e5cf4-7681-4be0-853f-b1a2e1a1d3d1']"
+  ],
+  "stdout": []
+}

@@ -1,0 +1,38 @@
+{
+  "scenario": "S3",
+  "mode": "THRESHOLD_ONLY",
+  "incident_id": "97fd806b-e1a0-464c-9cba-1984b32f71a0",
+  "incident_severity": "HIGH",
+  "incident_count": 2,
+  "additional_incident_ids": [
+    "7e9e458c-0d08-4ade-a7aa-6acd7bcdf7d7"
+  ],
+  "acceptance_passed": true,
+  "final_status": "RESOLVED",
+  "saved_diagnosis_verified": true,
+  "healthy_requests": 31,
+  "observed_detection_ms": 7308,
+  "additional_baseline_incident_ids": [],
+  "injected_at": "2026-12-04T16:22:02.278724+00:00",
+  "detected_at": "2026-12-04T16:22:05.636329+00:00",
+  "detection_ms": 3358,
+  "correlation_score": null,
+  "service": "order-service",
+  "affected_component": "postgresql",
+  "failure_type": "RESOURCE_EXHAUSTION",
+  "deduplicated": true,
+  "db_connection_pool_available": [
+    0.0,
+    0.0
+  ],
+  "recovered_pool_slots": 15,
+  "linked_evidence": [
+    "660050f5-e5dc-41ed-af6f-5661b49fafc3",
+    "d5e5daf1-9403-4cc8-8be2-43485c9f330c"
+  ],
+  "offline_analysis_ms": 61,
+  "cited_evidence": [
+    "660050f5-e5dc-41ed-af6f-5661b49fafc3",
+    "d5e5daf1-9403-4cc8-8be2-43485c9f330c"
+  ]
+}

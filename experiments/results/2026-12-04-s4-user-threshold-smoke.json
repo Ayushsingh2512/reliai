@@ -1,0 +1,38 @@
+{
+  "scenario": "S4",
+  "mode": "THRESHOLD_ONLY",
+  "incident_id": "b020e6ec-9cb9-4e0b-b05d-e5225fd64528",
+  "incident_severity": "HIGH",
+  "incident_count": 1,
+  "additional_incident_ids": [],
+  "healthy_requests": 31,
+  "observed_detection_ms": 17726,
+  "injected_at": "2026-12-04T15:20:02.388055+00:00",
+  "detected_at": "2026-12-04T15:20:16.369080+00:00",
+  "detection_ms": 13981,
+  "correlation_score": null,
+  "service": "user-service",
+  "affected_component": "postgresql",
+  "failure_type": "RESOURCE_EXHAUSTION",
+  "deduplicated": true,
+  "db_query_p99_ms": [
+    2459.36,
+    2459.36
+  ],
+  "request_p99_ms": [
+    2461.05,
+    2461.05
+  ],
+  "recovered_request_ms": 156,
+  "baseline_query_p99_ms": 121.53,
+  "recovered_query_p99_ms": 1.16,
+  "linked_evidence": [
+    "dc545a76-4fc1-4e18-bb87-19cd241e0050",
+    "805f5d74-632d-461c-9970-74f051c6f288"
+  ],
+  "offline_analysis_ms": 47,
+  "cited_evidence": [
+    "dc545a76-4fc1-4e18-bb87-19cd241e0050",
+    "805f5d74-632d-461c-9970-74f051c6f288"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "scenario": "S4",
+  "service": "user-service",
+  "mode": "THRESHOLD_ONLY",
+  "project": "reliai-verify-20261203234439",
+  "alembic_revision": "8c713aa394b6",
+  "gateway_baseline_seconds": 65,
+  "status": "baseline_failed",
+  "failure": "The gateway could not sustain a healthy baseline (last failure: ReadTimeout)",
+  "fault_injected": false,
+  "incident_id": null,
+  "detection_ms": null,
+  "conditions": "Source image builds and the PostgreSQL test suite were active during the baseline. Gateway and user-service logs included intermittent HTTP 503 and exporter timeouts."
+}

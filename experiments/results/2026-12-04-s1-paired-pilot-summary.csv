@@ -1,0 +1,3 @@
+scenario,mode,completed,not_detected,failed,blocked,detection_rate,miss_rate,timing_samples,median_detection_ms
+S1,HYBRID_CORRELATION,1,0,0,0,1.0,0.0,1,19478
+S1,THRESHOLD_ONLY,1,0,0,0,1.0,0.0,1,19467
