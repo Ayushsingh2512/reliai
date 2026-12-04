@@ -33,18 +33,22 @@ logger = logging.getLogger(__name__)
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Run the Phase 4 collector in-process; it never takes the API down."""
     stop = asyncio.Event()
-    collector = None
-    task: asyncio.Task[None] | None = None
-
+    collectors = []
     if settings.signal_collector_enabled:
-        collector = create_collector()
-        task = asyncio.create_task(collector.run(stop), name="signal-collector")
+        collectors.append(create_collector())
+        if settings.user_service_url:
+            collectors.append(create_collector(
+                service_name="user-service", base_url=settings.user_service_url,
+                metrics_path="/signals", collect_logs=False,
+            ))
+    tasks = [asyncio.create_task(collector.run(stop), name=f"signal-collector-{collector.service_name}")
+             for collector in collectors]
 
     try:
         yield
     finally:
         stop.set()
-        if task is not None:
+        for collector, task in zip(collectors, tasks, strict=True):
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=5)
             except TimeoutError:
@@ -53,7 +57,6 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
                     await task
             except Exception:  # shutdown must not mask startup errors
                 logger.exception("signal collector stopped unexpectedly")
-        if collector is not None:
             await collector.aclose()
 
 

@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://reliai:password@localhost:5433/reliai"
     database_echo: bool = False
     redis_url: str = ""
+    redis_connect_timeout_seconds: float = Field(default=5, gt=0)
+    redis_read_timeout_seconds: float = Field(default=8, gt=0)
     
     # Authentication
     jwt_secret_key: str = "dev-secret-do-not-use-in-production"
@@ -37,6 +39,7 @@ class Settings(BaseSettings):
     order_service_url: str = "http://localhost:8082"
     # Shared secret for the order-service /logs reader (same token as /chaos).
     chaos_token: str = ""
+    user_service_url: str = ""
     signal_collector_enabled: bool = True
     collector_interval_seconds: int = 10
     collector_log_limit: int = 200
