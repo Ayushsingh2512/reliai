@@ -2,13 +2,15 @@
 
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, TypeVar
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import settings
+
+OutputModel = TypeVar("OutputModel", bound=BaseModel)
 
 
 class ProviderMode(StrEnum):
@@ -77,24 +79,32 @@ async def run_provider(
         "Suggest investigative steps for a human.\n"
         + _Investigation(title=title, evidence=evidence).model_dump_json()
     )
+    return await request_gemini(prompt, ProviderDiagnosis), settings.llm_model
+
+
+async def request_gemini(prompt: str, output: type[OutputModel]) -> OutputModel:
+    key = settings.llm_api_key.strip()
+    if (settings.llm_provider != "gemini" or not key or not settings.llm_model.strip()
+            or key.casefold().startswith(("your_", "your-", "replace", "placeholder", "changeme"))):
+        raise ProviderUnavailable("Configure a real Gemini key and a supported model")
     async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
         try:
             response = await client.post(
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{settings.llm_model}:generateContent",
-                headers={"x-goog-api-key": settings.llm_api_key},
+                headers={"x-goog-api-key": key},
                 json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {
                     "responseMimeType": "application/json",
-                    "responseJsonSchema": ProviderDiagnosis.model_json_schema(),
+                    "responseJsonSchema": output.model_json_schema(),
+                    "temperature": 0,
                 }},
             )
             response.raise_for_status()
             parts = response.json()["candidates"][0]["content"]["parts"]
             content = "".join(part["text"] for part in parts if "text" in part and not part.get("thought"))
-            diagnosis = ProviderDiagnosis.model_validate_json(content)
+            return output.model_validate_json(content)
         except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
             raise ProviderUnavailable("Live provider did not return a valid structured diagnosis") from None
-    return diagnosis, settings.llm_model
 
 
 class _Investigation(BaseModel):
