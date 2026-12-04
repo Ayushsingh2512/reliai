@@ -39,6 +39,10 @@ type Investigation = {
   linked_poll_count: number | null
   latest_poll_at: string | null
 }
+type LinkedSignals = {
+  metrics: { id: string; service: string; metric_name: string; value: number | null; timestamp: string; p99_ms: number | null }[]
+  logs: { id: string; service: string; message: string | null; timestamp: string }[]
+}
 type IncidentEvent = { id: string; actor: string; message: string; occurred_at: string }
 type Recommendation = { id: string; action: string; reason: string; risk: string; status: string; reviewed_at: string | null }
 
@@ -53,9 +57,22 @@ async function fetchIncidents(token: string) {
 async function fetchInvestigation(id: string, token: string) {
   return Promise.all([
     request<Incident>(`/incidents/${id}`, token),
-    request<Investigation>(`/demo/incidents/${id}/investigation`, token).catch((cause: unknown) => {
+    request<Investigation>(`/demo/incidents/${id}/investigation`, token).catch(async (cause: unknown) => {
       if (!(cause instanceof RequestError) || cause.status !== 404) throw cause
-      return { evidence: [], diagnosis: null, linked_poll_count: null, latest_poll_at: null }
+      const signals = await request<LinkedSignals>(`/incidents/${id}/signals`, token)
+      const evidence: Evidence[] = [
+        ...signals.metrics.map(row => ({
+          id: row.id, service: row.service, kind: 'Metric',
+          observation: row.p99_ms == null
+            ? `${row.timestamp} · ${row.metric_name}: ${row.value ?? 'unavailable'}`
+            : `${row.timestamp} · p99 request latency: ${row.p99_ms.toFixed(0)} ms`,
+        })),
+        ...signals.logs.map(row => ({
+          id: row.id, service: row.service, kind: 'Log',
+          observation: `${row.timestamp} · ${row.message ?? 'No log message'}`,
+        })),
+      ]
+      return { evidence, diagnosis: null, linked_poll_count: null, latest_poll_at: null }
     }),
     request<IncidentEvent[]>(`/incidents/${id}/events`, token),
     request<Recommendation[]>(`/remediation/${id}`, token),
@@ -179,6 +196,14 @@ export default function App() {
   const diagnosis = investigation?.diagnosis
   const savedProvider = diagnosis?.is_mock ? 'mock' : diagnosis?.rca_mode === 'RCA_AI' ? 'live' : 'offline'
   const automaticallyDetected = selected?.created_by_rule === 'order_service_http_5xx'
+    || selected?.created_by_rule === 'order_service_latency_p99'
+    || selected?.created_by_rule === 'order_service_db_query_latency'
+    || selected?.created_by_rule === 'order_service_db_pool_exhaustion'
+    || selected?.created_by_rule === 'user_service_db_query_latency'
+    || selected?.created_by_rule === 'order_service_redis_unavailable'
+    || selected?.created_by_rule === 'user_service_unavailable'
+    || selected?.created_by_rule === 'user_order_gateway_cascade'
+    || selected?.created_by_rule === 'order_service_memory_pressure'
   const synthetic = selected?.created_by_rule === 'demo_s1_http_5xx'
   return (
     <>

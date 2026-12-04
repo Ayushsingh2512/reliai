@@ -74,9 +74,20 @@ dd { margin: 6px 0 0; }
 .topology { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .topology > li { padding: 16px; background: var(--surface); border: 1px solid var(--line); }
 .topology ul li { padding: 8px; border-left: 2px solid var(--line); }
+.dependency-graph { height: 370px; border: 1px solid var(--line); border-radius: 6px; }
+.dependency-graph .service-node { padding: 0; width: 175px; }
+.dependency-graph .service-node.health-up { border-color: #75c8a1; }
+.dependency-graph .service-node.health-down { border-color: #ffb2ad; }
+.dependency-graph .service-node a { display: block; margin: 0; padding: 10px; pointer-events: auto; }
+.dependency-graph .react-flow__controls button { padding: 4px; }
 .analytics-bars { display: grid; gap: 4px; list-style: none; padding: 0; max-width: 640px; }
 .analytics-bars li { display: grid; grid-template-columns: 7rem 1fr 2rem; align-items: center; gap: 10px; }
 .analytics-bars meter { width: 100%; }
+.heatmap { overflow-x: auto; }
+.heatmap td { text-align: center; }
+.heatmap a { margin: 0; white-space: nowrap; }
+.heatmap td[data-level="moderate"] { background: #344d6c; }
+.heatmap td[data-level="high"] { background: #79453b; }
 
 @media (max-width: 710px) {
   .workspace { grid-template-columns: 1fr; }
