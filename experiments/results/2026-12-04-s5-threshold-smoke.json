@@ -1,0 +1,34 @@
+{
+  "scenario": "S5",
+  "mode": "THRESHOLD_ONLY",
+  "incident_id": "5da7501f-1223-4408-ad8e-4c19940534d0",
+  "incident_severity": "HIGH",
+  "incident_count": 1,
+  "additional_incident_ids": [],
+  "acceptance_passed": true,
+  "healthy_requests": 30,
+  "observed_detection_ms": 6579,
+  "injected_at": "2026-12-04T15:40:16.605915+00:00",
+  "detected_at": "2026-12-04T15:40:21.654385+00:00",
+  "detection_ms": 5048,
+  "correlation_score": null,
+  "service": "order-service",
+  "affected_component": "redis",
+  "failure_type": "DEPENDENCY_FAILURE",
+  "deduplicated": true,
+  "redis_operations_error_rate": [
+    0.0769,
+    0.4
+  ],
+  "recovered_request_status": 200,
+  "recovered_redis_operations_error_rate": 0.0,
+  "linked_evidence": [
+    "939eec81-9021-4430-aa95-0b6d64c457a4",
+    "f6b15487-13c8-4c6d-b7a2-844616c4530f"
+  ],
+  "offline_analysis_ms": 61,
+  "cited_evidence": [
+    "939eec81-9021-4430-aa95-0b6d64c457a4",
+    "f6b15487-13c8-4c6d-b7a2-844616c4530f"
+  ]
+}

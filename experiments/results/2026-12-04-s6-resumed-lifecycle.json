@@ -1,0 +1,88 @@
+{
+  "scenario": "S6",
+  "incident_id": "8fbfaabf-69ca-4be2-b745-ddea137743d4",
+  "detection_ms": 35918,
+  "healthy_requests": 28,
+  "mode": "THRESHOLD_ONLY",
+  "severity": "CRITICAL",
+  "recovered_gateway": 200,
+  "recovered_checkout": 200,
+  "linked_evidence": [
+    {
+      "id": "5558940c-42f3-48e9-a370-bbc37f2a3099",
+      "service_id": "66c9d06d-6e41-4694-982a-c4072f4a805d",
+      "timestamp": "2026-12-04T15:49:08.303416",
+      "metric_name": "service_health_up",
+      "value": 0.0,
+      "error_rate": null,
+      "request_count": null,
+      "service": "user-service",
+      "p99_ms": null
+    },
+    {
+      "id": "e6cd8b94-ffbf-4ac4-b8fe-99449026ba21",
+      "service_id": "66c9d06d-6e41-4694-982a-c4072f4a805d",
+      "timestamp": "2026-12-04T15:49:28.554006",
+      "metric_name": "service_health_up",
+      "value": 0.0,
+      "error_rate": null,
+      "request_count": null,
+      "service": "user-service",
+      "p99_ms": null
+    },
+    {
+      "id": "47241ba1-c6eb-49ff-95c8-ac0447b1cad9",
+      "service_id": "66c9d06d-6e41-4694-982a-c4072f4a805d",
+      "timestamp": "2026-12-04T15:49:48.624177",
+      "metric_name": "service_health_up",
+      "value": 0.0,
+      "error_rate": null,
+      "request_count": null,
+      "service": "user-service",
+      "p99_ms": null
+    },
+    {
+      "id": "3beafa75-6662-4abc-95bd-b10d23670672",
+      "service_id": "66c9d06d-6e41-4694-982a-c4072f4a805d",
+      "timestamp": "2026-12-04T15:50:02.133334",
+      "metric_name": "service_health_up",
+      "value": 0.0,
+      "error_rate": null,
+      "request_count": null,
+      "service": "user-service",
+      "p99_ms": null
+    }
+  ],
+  "citations": [
+    "5558940c-42f3-48e9-a370-bbc37f2a3099",
+    "e6cd8b94-ffbf-4ac4-b8fe-99449026ba21"
+  ],
+  "diagnosis": {
+    "rca_mode": "RCA_BASELINE",
+    "is_mock": false,
+    "root_cause_summary": "The user service was unavailable across two consecutive health checks.",
+    "affected_component": "user-service",
+    "failure_type": "SERVICE_UNAVAILABLE",
+    "adjusted_confidence": 0.9,
+    "evidence_used": [
+      {
+        "id": "5558940c-42f3-48e9-a370-bbc37f2a3099",
+        "kind": "Metric",
+        "service": "user-service",
+        "observation": "2026-12-04T15:49:08.303416Z \u00b7 User-service health check failed."
+      },
+      {
+        "id": "e6cd8b94-ffbf-4ac4-b8fe-99449026ba21",
+        "kind": "Metric",
+        "service": "user-service",
+        "observation": "2026-12-04T15:49:28.554006Z \u00b7 User-service health check failed."
+      }
+    ],
+    "suggested_investigation": [
+      "Inspect user-service process health and its route through the gateway."
+    ],
+    "analysis_duration_ms": 8
+  },
+  "final_status": "RESOLVED",
+  "resumed_after_runner_reporting_error": true
+}

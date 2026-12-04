@@ -1,0 +1,8 @@
+{
+  "scenario": "S6",
+  "status": "incomplete",
+  "project": "reliai-verify-20261203234439",
+  "exit_code": 1,
+  "stderr": "RuntimeError: The healthy baseline produced incidents: ['c3c81739-7c34-44fd-a47e-1dd672796c72']",
+  "stdout": []
+}

@@ -1,0 +1,42 @@
+{
+  "scenario": "S8",
+  "mode": "THRESHOLD_ONLY",
+  "incident_id": "9b3407a3-a4b2-4f83-9d7a-3d21a3f273c1",
+  "incident_severity": "MEDIUM",
+  "incident_count": 1,
+  "additional_incident_ids": [],
+  "acceptance_passed": true,
+  "final_status": "RESOLVED",
+  "saved_diagnosis_verified": true,
+  "healthy_requests": 31,
+  "observed_detection_ms": 22663,
+  "additional_baseline_incident_ids": [],
+  "injected_at": "2026-12-04T15:46:52.088161+00:00",
+  "detected_at": "2026-12-04T15:47:01.718130+00:00",
+  "detection_ms": 9630,
+  "correlation_score": null,
+  "service": "order-service",
+  "affected_component": "order-service",
+  "failure_type": "RESOURCE_EXHAUSTION",
+  "deduplicated": true,
+  "resident_memory_bytes": [
+    593842176.0,
+    593842176.0
+  ],
+  "request_p99_ms": [
+    984.45,
+    984.45
+  ],
+  "baseline_resident_memory_bytes": 90673152,
+  "recovered_resident_memory_bytes": 90673152,
+  "recovered_request_ms": 66,
+  "linked_evidence": [
+    "ea5da758-4698-4b30-942c-1c8a9b20a639",
+    "643cd146-f12d-4436-8892-7349e9a36e2e"
+  ],
+  "offline_analysis_ms": 9,
+  "cited_evidence": [
+    "ea5da758-4698-4b30-942c-1c8a9b20a639",
+    "643cd146-f12d-4436-8892-7349e9a36e2e"
+  ]
+}

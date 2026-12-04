@@ -1,0 +1,12 @@
+{
+  "scenario": "S6",
+  "status": "incomplete",
+  "project": "reliai-verify-20261203234439",
+  "exit_code": 1,
+  "stderr": [
+    "SMOKE_EVENT {\"event\": \"baseline_verified\", \"scenario\": \"S6\", \"service\": \"user-service\", \"healthy_requests\": 28, \"additional_baseline_incident_ids\": []}",
+    "SMOKE_EVENT {\"event\": \"fault_injected\", \"scenario\": \"S6\", \"service\": \"user-service\", \"injected_at\": \"2026-12-04T15:48:52.635657+00:00\"}",
+    "SMOKE_EVENT {\"event\": \"incident_observed\", \"scenario\": \"S6\", \"service\": \"user-service\", \"incident_id\": \"8fbfaabf-69ca-4be2-b745-ddea137743d4\", \"detected_at\": \"2026-12-04T15:49:28.554006+00:00\", \"detection_ms\": 35918}"
+  ],
+  "stdout": []
+}

@@ -1,0 +1,39 @@
+{
+  "scenario": "S6",
+  "mode": "THRESHOLD_ONLY",
+  "incident_id": "a8a2f20d-d77b-4316-8fa2-bd6f7e6994c6",
+  "incident_severity": "CRITICAL",
+  "incident_count": 1,
+  "additional_incident_ids": [],
+  "acceptance_passed": true,
+  "final_status": "RESOLVED",
+  "saved_diagnosis_verified": true,
+  "healthy_requests": 29,
+  "observed_detection_ms": 48424,
+  "additional_baseline_incident_ids": [],
+  "injected_at": "2026-12-04T16:04:48.131058+00:00",
+  "detected_at": "2026-12-04T16:05:29.732776+00:00",
+  "detection_ms": 41602,
+  "correlation_score": null,
+  "service": "user-service",
+  "affected_component": "user-service",
+  "failure_type": "SERVICE_UNAVAILABLE",
+  "deduplicated": true,
+  "service_health_up": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "recovered_request_status": 200,
+  "recovered_snapshot_id": "e44e323e-b5e1-4915-ba63-177371659930",
+  "linked_evidence": [
+    "9951339b-1fe3-4918-a841-30be8cf14d63",
+    "a867b866-342d-4387-8e53-dcf435d1929c",
+    "8c5d7c56-83f3-4efc-808e-4eb3786887a2"
+  ],
+  "offline_analysis_ms": 27,
+  "cited_evidence": [
+    "9951339b-1fe3-4918-a841-30be8cf14d63",
+    "a867b866-342d-4387-8e53-dcf435d1929c"
+  ]
+}
