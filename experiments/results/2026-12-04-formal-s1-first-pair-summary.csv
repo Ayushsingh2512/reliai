@@ -1,0 +1,2 @@
+scenario,mode,completed,not_detected,failed,blocked,failed_attempts,interrupted_attempts,detection_rate,miss_rate,timing_samples,median_detection_ms,p75_detection_ms,p95_detection_ms,min_detection_ms,max_detection_ms,formal_windows,true_alerts,false_alerts,false_alarm_ratio,alert_consolidation_ratio
+S1,HYBRID_CORRELATION,0,0,1,0,1,0,,,0,,,,,,0,,,,
