@@ -7,3 +7,4 @@ opentelemetry-instrumentation-fastapi
 opentelemetry-instrumentation-httpx
 opentelemetry-exporter-otlp
 structlog
+asyncpg>=0.29.0
