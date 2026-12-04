@@ -4,6 +4,8 @@ from uuid import UUID, uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
 
+from app.config import settings
+
 MAX_BUFFERED_LOGS = 1000
 BUFFER_TTL_SECONDS = 3600
 
@@ -20,7 +22,10 @@ class BufferedLog(BaseModel):
 
 
 def open_log_buffer(url: str) -> Redis:
-    return Redis.from_url(url, socket_connect_timeout=3, socket_timeout=8)
+    return Redis.from_url(
+        url, socket_connect_timeout=settings.redis_connect_timeout_seconds,
+        socket_timeout=settings.redis_read_timeout_seconds,
+    )
 
 
 async def append_logs(cache: Redis, service_id: UUID, entries: list[BufferedLog]) -> int:
