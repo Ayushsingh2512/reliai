@@ -1,5 +1,15 @@
 # Use with docker-compose.yml and a unique project name.
 services:
+  worker:
+    environment:
+      DEMO_ENABLED: "true"
+      AUTOMATIC_DETECTION_ENABLED: "true"
+      AI_MOCK_MODE: "true"
+      CHAOS_TOKEN: reliai-local-verification
+      COLLECTOR_INTERVAL_SECONDS: ${RELIAI_VERIFY_COLLECTOR_INTERVAL_SECONDS:-20}
+  beat:
+    environment:
+      COLLECTOR_INTERVAL_SECONDS: ${RELIAI_VERIFY_COLLECTOR_INTERVAL_SECONDS:-20}
   postgres:
     ports: !reset []
     healthcheck:
@@ -23,6 +33,8 @@ services:
       DEMO_ENABLED: "true"
       AUTOMATIC_DETECTION_ENABLED: "true"
       DETECTION_MODE: ${RELIAI_VERIFY_DETECTION_MODE:-THRESHOLD_ONLY}
+      FORMAL_DETECTION_STUDY: ${RELIAI_VERIFY_FORMAL_DETECTION:-false}
+      GATEWAY_SERVICE_URL: http://api-gateway:8000
       COLLECTOR_INTERVAL_SECONDS: ${RELIAI_VERIFY_COLLECTOR_INTERVAL_SECONDS:-20}
       AI_MOCK_MODE: "true"
       INGEST_API_KEY_HASH: 3ece48253ab38362443260513ce8e5cd680255da4a0b264748b6b560120074bf
@@ -30,6 +42,7 @@ services:
       CHAOS_TOKEN: reliai-local-verification
     volumes: !override
       - ./scripts/seed_topology.py:/scripts/seed_topology.py:ro
+      - ./experiments/results:/experiment-results:ro
       - ./tests:/verification/tests:ro
       - ./pytest.ini:/verification/pytest.ini:ro
       - ./backend:/verification/backend:ro

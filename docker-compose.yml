@@ -1,4 +1,40 @@
+x-reliai-jobs: &reliai-jobs
+  image: ${COMPOSE_PROJECT_NAME:-reliai}-backend
+  init: true
+  profiles: ["jobs"]
+  env_file:
+    - ${RELIAI_VERIFY_ENV_FILE:-.env.example}
+  environment:
+    DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    CELERY_RESULT_BACKEND: redis://redis:6379/2
+    CELERY_SIGNAL_COLLECTION: ${RELIAI_CELERY_SIGNAL_COLLECTION:-false}
+    DEMO_ENABLED: ${DEMO_ENABLED:-false}
+    AUTOMATIC_DETECTION_ENABLED: ${AUTOMATIC_DETECTION_ENABLED:-false}
+    DETECTION_MODE: ${RELIAI_VERIFY_DETECTION_MODE:-THRESHOLD_ONLY}
+    FORMAL_DETECTION_STUDY: ${RELIAI_VERIFY_FORMAL_DETECTION:-false}
+    ORDER_SERVICE_URL: http://order-service:8000
+    USER_SERVICE_URL: http://user-service:8000
+    GATEWAY_SERVICE_URL: http://api-gateway:8000
+    PROMETHEUS_URL: http://prometheus:9090
+    CHAOS_TOKEN: ${CHAOS_TOKEN:-dev-chaos-token}
+    COLLECTOR_INTERVAL_SECONDS: ${RELIAI_VERIFY_COLLECTOR_INTERVAL_SECONDS:-10}
+  depends_on:
+    backend:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
 services:
+  worker:
+    <<: *reliai-jobs
+    command: ["celery", "-A", "app.tasks:celery_app", "worker", "--pool=solo", "--concurrency=1", "--loglevel=INFO"]
+
+  beat:
+    <<: *reliai-jobs
+    command: ["celery", "-A", "app.tasks:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/reliai-beat"]
+
   postgres:
     image: postgres:15-alpine
     environment:
@@ -38,13 +74,18 @@ services:
       - ./backend:/app
       - ./.env:/app/.env
       - ./scripts/seed_topology.py:/scripts/seed_topology.py:ro
+      - ./experiments/results:/experiment-results:ro
     environment:
       - DATABASE_URL=postgresql+asyncpg://reliai:password@postgres:5432/reliai
       - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - CELERY_SIGNAL_COLLECTION=${RELIAI_CELERY_SIGNAL_COLLECTION:-false}
       - DEMO_ENABLED=${DEMO_ENABLED:-false}
       - AUTOMATIC_DETECTION_ENABLED=${AUTOMATIC_DETECTION_ENABLED:-false}
       # Phase 4 signal ingestion (collector runs in the API lifespan).
       - ORDER_SERVICE_URL=http://order-service:8000
+      - EXPERIMENT_RESULTS_DIRECTORY=/experiment-results
       - USER_SERVICE_URL=http://user-service:8000
       - PROMETHEUS_URL=http://prometheus:9090
       - CHAOS_TOKEN=${CHAOS_TOKEN:-dev-chaos-token}
