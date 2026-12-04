@@ -1,9 +1,19 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'RELIAI_')
-  const proxy = { '/api': env.RELIAI_API_TARGET || 'http://localhost:8001' }
+  const apiProxy: ProxyOptions = {
+    target: env.RELIAI_API_TARGET || 'http://localhost:8001',
+    configure(proxy) {
+      proxy.on('error', (error, request) => {
+        const path = request.url?.split('?', 1)[0]
+        const code = 'code' in error ? error.code : error.name
+        console.error(`API proxy ${request.method} ${path}: ${code}`)
+      })
+    },
+  }
+  const proxy = { '/api': apiProxy }
   return { plugins: [react()], server: { proxy }, preview: { proxy } }
 })
