@@ -2,12 +2,15 @@
 
 import json
 import logging
+import mmap
 import time
 from datetime import datetime
 from types import ModuleType
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 REQUIRED_LOG_FIELDS = {
     "timestamp",
@@ -38,6 +41,44 @@ def test_health(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "service": "order-service"}
+
+
+def test_readiness_checks_order_database_without_polluting_metrics(client: TestClient) -> None:
+    before = client.get("/metrics").json()["request_count"]
+    assert client.get("/ready").json() == {"status": "ready"}
+    assert client.get("/metrics").json()["request_count"] == before
+
+
+def test_redis_cache_failure_records_operation_errors_and_recovers(client, service_module, monkeypatch):
+    cache = AsyncMock()
+    monkeypatch.setattr(service_module, "order_cache", cache)
+    monkeypatch.setattr(service_module, "redis_metrics", service_module.RollingMetrics(60))
+    assert client.get("/orders/A100").status_code == 200
+    assert client.get("/metrics").json()["redis_operations_error_rate"] == 0
+    cache.set.side_effect = RedisConnectionError("unavailable")
+    assert client.get("/orders/A100").status_code == 503
+    assert client.get("/metrics").json()["redis_operations_error_rate"] == 0.5
+    cache.set.side_effect = None
+    assert client.get("/orders/A100").status_code == 200
+
+
+def test_memory_fault_cleanup_releases_allocation(client, service_module, monkeypatch, chaos_headers):
+    memory = mmap.mmap(-1, mmap.PAGESIZE)
+    monkeypatch.setattr(service_module, "allocate_pressure_memory", lambda: memory)
+    try:
+        response = client.post("/chaos", headers=chaos_headers, json={
+            "mode": "memory_pressure", "duration_seconds": 30, "latency_ms": 1,
+        })
+        assert response.status_code == 200
+        assert not memory.closed
+        assert client.get("/orders/A100").status_code == 200
+        assert client.get("/metrics").json()["p99_ms"] >= 1
+        assert client.delete("/chaos", headers=chaos_headers).status_code == 200
+        assert memory.closed
+        assert client.get("/metrics").json()["request_count"] == 0
+    finally:
+        client.delete("/chaos", headers=chaos_headers)
+        memory.close()
 
 
 def test_create_and_get_order(client: TestClient) -> None:
@@ -98,6 +139,8 @@ def test_metrics_shape(client: TestClient) -> None:
         "error_rate",
         "p50_ms",
         "p95_ms",
+        "p99_ms",
+        "db_connection_pool_available",
         "timestamp",
     ):
         assert key in body, f"missing metrics key: {key}"
@@ -106,8 +149,44 @@ def test_metrics_shape(client: TestClient) -> None:
     assert body["request_count"] >= 0
     assert body["error_count"] <= body["request_count"]
     assert 0.0 <= body["error_rate"] <= 1.0
-    assert body["p50_ms"] <= body["p95_ms"]
+    assert body["p50_ms"] <= body["p95_ms"] <= body["p99_ms"]
     datetime.fromisoformat(body["timestamp"])
+
+
+def test_pool_fault_reserves_real_connections_and_clear_releases_them(
+    client: TestClient, chaos_headers: dict[str, str], service_module: ModuleType, monkeypatch,
+) -> None:
+    monkeypatch.setattr(service_module, "db_metrics", service_module.RollingMetrics(60))
+    assert client.get("/orders").status_code == 200
+    capacity = client.get("/metrics").json()["db_connection_pool_available"]
+    observed_queries = service_module.db_metrics.snapshot()["request_count"]
+    assert capacity > 2
+    fault = client.post("/chaos", headers=chaos_headers, json={"mode": "pool_saturation", "duration_seconds": 30})
+    assert fault.status_code == 200, fault.text
+    assert client.get("/metrics").json()["db_connection_pool_available"] == 0
+    assert "db_connection_pool_available 0.0" in client.get("/prometheus").text
+    assert client.get("/orders").status_code == 503
+    assert service_module.db_metrics.snapshot()["request_count"] == observed_queries
+    cleared = client.delete("/chaos", headers=chaos_headers)
+    assert cleared.status_code == 200
+    assert client.get("/metrics").json()["db_connection_pool_available"] == capacity
+    assert client.get("/orders").status_code == 200
+
+
+def test_query_latency_fault_is_measured_in_postgresql(client: TestClient, chaos_headers: dict[str, str]) -> None:
+    fault = client.post(
+        "/chaos", headers=chaos_headers,
+        json={"mode": "db_query_latency", "duration_seconds": 30, "latency_ms": 1200},
+    )
+    assert fault.status_code == 200
+    try:
+        assert client.get("/orders/A100").status_code == 200
+        observed = client.get("/metrics").json()
+        assert observed["db_query_p99_ms"] >= 1000
+        assert observed["p99_ms"] >= 1000
+    finally:
+        assert client.delete("/chaos", headers=chaos_headers).status_code == 200
+    assert client.get("/orders/A100").status_code == 200
 
 
 def test_metrics_count_requests_and_errors(
