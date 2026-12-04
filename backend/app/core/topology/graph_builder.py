@@ -36,7 +36,9 @@ async def build_demo_topology(db: AsyncSession) -> None:
     dependencies_data = [
         ("api-gateway", "user-service", DependencyType.HTTP),
         ("api-gateway", "order-service", DependencyType.HTTP),
+        ("order-service", "user-service", DependencyType.HTTP),
         ("order-service", "postgres", DependencyType.DATABASE),
+        ("user-service", "postgres", DependencyType.DATABASE),
         ("order-service", "redis", DependencyType.CACHE),
     ]
     
