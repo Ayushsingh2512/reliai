@@ -63,8 +63,8 @@ def setup_opentelemetry(app: FastAPI, service_name: str):
         "service.name": service_name
     })
     provider = TracerProvider(resource=resource)
-    processor = BatchSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint, insecure=True))
-    provider.add_span_processor(processor)
+    if os.getenv("OTEL_TRACES_EXPORTER", "otlp") != "none":
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint, insecure=True)))
     trace.set_tracer_provider(provider)
     
     FastAPIInstrumentor.instrument_app(app, excluded_urls=r".*/(?:health|metrics)$")
