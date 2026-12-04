@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
+from app.core.detection import DERIVED_METRICS, POOL_EVIDENCE
 from app.database import get_db
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import Service
@@ -61,7 +62,9 @@ async def list_service_metrics(
     """Recent metric snapshots for a service, newest first."""
     service = await resolve_service(db, service_id)
 
-    stmt = select(MetricSnapshot).where(MetricSnapshot.service_id == service.id)
+    stmt = select(MetricSnapshot).where(
+        MetricSnapshot.service_id == service.id, MetricSnapshot.metric_name.not_in(DERIVED_METRICS),
+    )
     if since is not None:
         stmt = stmt.where(MetricSnapshot.timestamp >= _as_naive_utc(since))
     stmt = stmt.order_by(
@@ -85,12 +88,19 @@ async def list_service_metrics(
                 error_rate=row.error_rate,
                 p50_ms=row.p50_ms,
                 p95_ms=row.p95_ms,
+                p99_ms=row.p99_ms,
+                db_connection_pool_available=_available_pool(row),
                 collection_status=row.collection_status,
                 error_message=row.error_message,
             )
             for row in rows
         ],
     )
+
+
+def _available_pool(row: MetricSnapshot) -> int | None:
+    available = (row.metric_labels or {}).get(POOL_EVIDENCE)
+    return available if type(available) is int else None
 
 
 @router.get("/{service_id}/logs", response_model=LogSnapshotListResponse)
