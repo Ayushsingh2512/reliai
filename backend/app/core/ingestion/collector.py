@@ -44,13 +44,16 @@ from app.core.detection import (
     detect_memory_pressure,
     detect_redis_failure,
     detect_user_unavailable,
+    previous_window,
     redis_fault_rate,
 )
 from app.core.ingestion.metric_scraper import (
     HTTP_WINDOW_SECONDS,
     PrometheusUnavailable,
+    scrape_gateway_p99_ms,
     scrape_http_counts,
 )
+from app.core.study_detection import correlate_study_alerts, persist_threshold_alerts
 from app.database import AsyncSessionLocal
 from app.models.incident import DetectionMode
 from app.models.signal import LogSnapshot, MetricSnapshot
@@ -160,6 +163,7 @@ class SignalCollector:
         self._clock = clock
         self._automatic_detection = automatic_detection
         self._detection_mode = detection_mode
+        self._formal_study = automatic_detection and settings.formal_detection_study
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             base_url=self.base_url,
@@ -253,6 +257,8 @@ class SignalCollector:
         try:
             payload = await self._fetch_metrics()
             snapshot = self._build_metric_snapshot(service_id, payload)
+            if self._formal_study and not await self._health_check(self._client, "/health"):
+                snapshot.metric_labels = {**(snapshot.metric_labels or {}), HEALTH_EVIDENCE: 0}
         except (httpx.HTTPError, TypeError, ValueError) as exc:
             return await self._record_failure(service_id, exc)
 
@@ -268,14 +274,18 @@ class SignalCollector:
             except (httpx.HTTPError, TypeError, ValueError) as exc:
                 logger.warning("collector: log read failed for %s: %s", self.service_name, exc)
 
-        if (self._automatic_detection and self.service_name == "user-service"
+        if self._formal_study:
+            async with self._session_factory() as session:
+                await self._evaluate_study(session, snapshot)
+                await session.commit()
+        elif (self._automatic_detection and self.service_name == "user-service"
                 and self._detection_mode is DetectionMode.THRESHOLD_ONLY):
             async with self._session_factory() as session:
                 dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
                 await detect_db_latency(session, snapshot, dedup_seconds, service_name=self.service_name)
                 await session.commit()
 
-        if self._automatic_detection and self.service_name == "order-service":
+        if not self._formal_study and self._automatic_detection and self.service_name == "order-service":
             async with self._session_factory() as session:
                 causal_rate = causal_dependency_rate(snapshot)
                 if self._detection_mode is DetectionMode.HYBRID_CORRELATION or causal_rate is not None:
@@ -308,6 +318,48 @@ class SignalCollector:
             stored_logs=stored,
             duplicate_logs=duplicates,
         )
+
+    @staticmethod
+    async def _health_check(client: httpx.AsyncClient, path: str) -> bool:
+        try:
+            return (await client.get(path)).status_code == 200
+        except httpx.RequestError:
+            return False
+
+    async def _evaluate_study(self, session: AsyncSession, snapshot: MetricSnapshot) -> None:
+        readings = [snapshot]
+        if self.service_name == "order-service" and settings.gateway_service_url:
+            gateway = await session.scalar(select(Service).where(Service.name == "api-gateway"))
+            if gateway is not None:
+                async with httpx.AsyncClient(timeout=3) as client:
+                    healthy = await self._health_check(client, settings.gateway_service_url + "/health")
+                async with httpx.AsyncClient(base_url=settings.prometheus_url, timeout=3) as client:
+                    try:
+                        counts = await scrape_http_counts(client)
+                    except PrometheusUnavailable:
+                        counts = {}
+                    try:
+                        p99_ms = await scrape_gateway_p99_ms(client)
+                    except PrometheusUnavailable:
+                        p99_ms = None
+                count, errors = counts.get("api-gateway", (0, 0))
+                peer = MetricSnapshot(
+                    service_id=gateway.id, metric_name=METRIC_NAME, timestamp=snapshot.timestamp,
+                    request_count=count, error_count=errors, error_rate=errors / count if count else None, p99_ms=p99_ms,
+                    collection_status=OK_STATUS if healthy else ERROR_STATUS,
+                    metric_labels={"collector": "study-peer", "service": gateway.name,
+                                   HEALTH_EVIDENCE: int(healthy)},
+                )
+                session.add(peer)
+                await session.flush()
+                readings.append(peer)
+        if self._detection_mode is DetectionMode.THRESHOLD_ONLY:
+            for reading in readings:
+                collector = "signal" if reading is snapshot else "study-peer"
+                previous = await previous_window(session, reading, self.interval_seconds, collector=collector)
+                await persist_threshold_alerts(session, reading, previous)
+        elif self.service_name == "order-service":
+            await correlate_study_alerts(session, snapshot.timestamp, METRIC_NAME, self.interval_seconds)
 
     async def _collect_peer_metrics(self, session: AsyncSession, timestamp: datetime) -> None:
         async with httpx.AsyncClient(base_url=settings.prometheus_url, timeout=3) as client:
@@ -405,11 +457,11 @@ class SignalCollector:
     ) -> PollResult:
         message = f"{type(exc).__name__}: {exc}"[:2000]
         health_unavailable = False
-        if (self._automatic_detection and self.service_name == "user-service"
+        if self._formal_study or (self._automatic_detection and self.service_name == "user-service"
                 and self._detection_mode is DetectionMode.THRESHOLD_ONLY):
             try:
                 health = await self._client.get("/health")
-                health_unavailable = health.status_code >= 500
+                health_unavailable = health.status_code != 200 if self._formal_study else health.status_code >= 500
             except httpx.RequestError:
                 health_unavailable = True
         snapshot = MetricSnapshot(
@@ -427,10 +479,13 @@ class SignalCollector:
         try:
             async with self._session_factory() as session:
                 session.add(snapshot)
-                if health_unavailable:
+                if self._formal_study or health_unavailable:
                     await session.flush()
-                    dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
-                    await detect_user_unavailable(session, snapshot, self.interval_seconds, dedup_seconds)
+                    if self._formal_study:
+                        await self._evaluate_study(session, snapshot)
+                    else:
+                        dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
+                        await detect_user_unavailable(session, snapshot, self.interval_seconds, dedup_seconds)
                 await session.commit()
                 await session.refresh(snapshot)
         except Exception as db_exc:  # noqa: BLE001 - database may be down too

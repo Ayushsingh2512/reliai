@@ -73,3 +73,12 @@ async def scrape_http_counts(client: httpx.AsyncClient) -> dict[str, tuple[int, 
         requests, errors = totals.get(job, (0, 0))
         totals[job] = (requests + count, errors + count if status.startswith("5") else errors)
     return {job: (round(requests), round(errors)) for job, (requests, errors) in totals.items()}
+
+
+async def scrape_gateway_p99_ms(client: httpx.AsyncClient) -> float | None:
+    samples = await _instant_vector(client, (
+        'histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket'
+        '{job="api-gateway"}[1m])))'
+    ))
+    return next((sample.value[1] * 1000 for sample in samples
+                 if isfinite(sample.value[1]) and sample.value[1] >= 0), None)
