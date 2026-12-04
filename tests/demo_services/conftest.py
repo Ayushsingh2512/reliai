@@ -29,6 +29,7 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DEMO_DB_SCHEMA"] = DEMO_TEST_SCHEMA
 os.environ["CHAOS_TOKEN"] = CHAOS_TEST_TOKEN
 os.environ["METRICS_WINDOW_SECONDS"] = "60"
+os.environ["DB_POOL_TIMEOUT_SECONDS"] = "1"
 
 SERVICE_MAIN = (
     Path(__file__).resolve().parents[2] / "demo-services" / "order-service" / "main.py"
