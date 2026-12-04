@@ -219,7 +219,7 @@ export default function App() {
         {token && <nav className="navigation" aria-label="ReliAI">
           {Object.entries({ '/dashboard': 'Dashboard', '/incidents': 'Incidents', '/services': 'Services',
             '/metrics': 'Metrics', '/logs': 'Logs', '/dependencies': 'Dependencies', '/ai-analysis': 'Diagnoses',
-            '/analytics': 'Analytics' }).map(([url, label]) => (
+            '/analytics': 'Analytics', '/experiments': 'Experiments' }).map(([url, label]) => (
             <a key={url} href={url} aria-current={path.startsWith(url) || (url === '/incidents' && workbench) ? 'page' : undefined}>{label}</a>
           ))}
         </nav>}

@@ -176,11 +176,22 @@ function IncidentHistory({ rows }: { rows: Incident[] }) {
   ))}</ul> : <p className="muted">No incidents in this view.</p>
 }
 
+type SloCompliance = {
+  service_id: string; service: string; observed_windows: number; compliant_windows: number;
+  success_target: number; p99_target_ms: number
+}
+
+type ExperimentResult = {
+  file: string; status: string; scenario: string; mode: string; repetition: number;
+  formal_study: boolean; detection_ms: number | null
+}
+
 function Analytics({ token, services }: { token: string; services: Service[] }) {
   const [days, setDays] = useState('7')
   const frequency = useResource<DailyCount[]>(`/analytics/incidents?days=${days}`, token)
   const resolution = useResource<Resolution[]>(`/analytics/mttr?days=${days}`, token)
   const serviceIncidents = useResource<ServiceDay[]>(`/analytics/service-incidents?days=${days}`, token)
+  const slo = useResource<SloCompliance[]>(`/analytics/slo?days=${days}`, token)
   const serviceDays = new Map(serviceIncidents?.data?.map((row) => [`${row.service_id}/${row.day}`, row]))
   const max = Math.max(1, ...frequency?.data?.map((row) => row.count) ?? [])
   return <>
@@ -218,7 +229,35 @@ function Analytics({ token, services }: { token: string; services: Service[] }) 
           </tr>)}</tbody>
         </table></div>}
     </section>
+    <section><h2>SLO compliance</h2>
+      <p>Share of measured traffic windows that met both objectives.</p>
+      {slo?.error ? <p role="alert">{slo.error}</p> : !slo?.data ? <p>Loading SLO measurements…</p>
+        : <table><thead><tr><th>Service</th><th>Success target</th><th>P99 target</th><th>Observed windows</th>
+          <th>Compliance</th></tr></thead>
+          <tbody>{slo.data.map((row) => <tr key={row.service_id}>
+            <td><a href={`/services/${row.service_id}`}>{row.service}</a></td>
+            <td>{(row.success_target * 100).toFixed(1)}%</td><td>{row.p99_target_ms} ms</td>
+            <td>{row.observed_windows}</td><td>{row.observed_windows
+              ? `${(100 * row.compliant_windows / row.observed_windows).toFixed(1)}%` : 'No data'}</td>
+          </tr>)}</tbody></table>}
+    </section>
   </>
+}
+
+function Experiments({ token }: { token: string }) {
+  const response = useResource<ExperimentResult[]>('/experiments', token)
+  if (response?.error) return <p role="alert">{response.error}</p>
+  if (!response?.data) return <p>Loading experiment trials…</p>
+  if (!response.data.length) return <p className="muted">No experiment trials have been recorded.</p>
+  return <table><thead><tr><th>Scenario</th><th>Detection mode</th><th>Run</th><th>Protocol</th>
+    <th>Outcome</th><th>Detection time</th></tr></thead><tbody>
+    {response.data.map((row, index) => <tr key={`${row.file}/${row.scenario}/${row.mode}/${row.repetition}/${index}`}>
+      <td>{row.scenario}</td><td>{row.mode}</td><td>{row.repetition}</td>
+      <td>{row.formal_study ? 'Formal study' : 'Pilot'}</td>
+      <td>{row.status.replace(/_/g, ' ')}</td>
+      <td>{row.detection_ms === null ? '—' : `${row.detection_ms} ms`}</td>
+    </tr>)}
+  </tbody></table>
 }
 
 function Analyses({ token }: { token: string }) {
@@ -252,7 +291,8 @@ export default function Monitoring({ token, path }: { token: string; path: strin
     || (!serviceId ? services?.data?.find((item) => item.name === 'order-service') || services?.data?.[0] : undefined)
   const targets = health?.data || []
   const title = ({ dashboard: 'Dashboard', services: 'Services', metrics: 'Metrics', logs: 'Logs',
-    dependencies: 'Dependencies', analytics: 'Analytics', 'ai-analysis': 'Saved diagnoses' } as Record<string, string>)[view]
+    dependencies: 'Dependencies', analytics: 'Analytics', 'ai-analysis': 'Saved diagnoses',
+    experiments: 'Experiments' } as Record<string, string>)[view]
   return <article className="monitoring">
     <h1>{serviceId && selected ? selected.display_name || selected.name : title}</h1>
     {services?.error ? <p role="alert">{services.error}</p> : !services ? <p>Loading services…</p>
@@ -284,6 +324,7 @@ export default function Monitoring({ token, path }: { token: string; path: strin
     {view === 'logs' && selected && <Logs token={token} service={selected} />}
     {view === 'analytics' && <Analytics token={token} services={services?.data ?? []} />}
     {view === 'ai-analysis' && <Analyses token={token} />}
+    {view === 'experiments' && <Experiments token={token} />}
     {view === 'dependencies' && (topology?.error ? <p role="alert">{topology.error}</p> : !topology ? <p>Loading topology…</p>
       : topology.data && topology.data.nodes.length > 0 ? <>
       <DependencyGraph services={topology.data.nodes} edges={topology.data.edges} targets={targets} />
