@@ -35,7 +35,7 @@ async def test_build_demo_topology(db_session: AsyncSession):
         ServiceDependency.source_service_id.in_(service_ids),
         ServiceDependency.target_service_id.in_(service_ids),
     ))).all()
-    assert len(deps) == 4
+    assert len(deps) == 6
     
     # Find api-gateway -> user-service
     api_gw = next(s for s in services if s.name == "api-gateway")

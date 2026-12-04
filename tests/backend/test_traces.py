@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from app.config import settings
+from app.core.ingestion.metric_scraper import TargetHealth
 from app.models.topology import Service, ServiceType
 from app.models.trace import TraceSpan
 
@@ -59,4 +60,31 @@ async def test_topology_exposes_recent_cross_service_trace_edges(client, db_sess
     finally:
         for row in (parent, child, caller, target):
             await db_session.delete(row)
+        await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_service_health_reports_all_matching_targets(client, db_session, viewer_headers, monkeypatch):
+    name = f"health-{uuid4()}"
+    service = Service(name=name, prometheus_job=name, service_type=ServiceType.API.value)
+    db_session.add(service)
+    await db_session.commit()
+
+    async def targets():
+        return [
+            TargetHealth(job=name, instance="healthy", observed_at=1, up=True),
+            TargetHealth(job=name, instance="unhealthy", observed_at=1, up=False),
+            TargetHealth(job="other", instance="other", observed_at=1, up=True),
+        ]
+
+    monkeypatch.setattr("app.api.routers.topology.read_metrics_summary", targets)
+    try:
+        path = f"/api/v1/services/{name}/health"
+        assert (await client.get(path)).status_code == 401
+        response = await client.get(path, headers=viewer_headers)
+        assert response.status_code == 200
+        assert response.json()["status"] == "down"
+        assert [row["instance"] for row in response.json()["targets"]] == ["healthy", "unhealthy"]
+    finally:
+        await db_session.delete(service)
         await db_session.commit()

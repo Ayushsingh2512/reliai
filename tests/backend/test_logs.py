@@ -1,8 +1,10 @@
+from contextlib import suppress
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import uuid4
 
 import pytest
+from redis.exceptions import RedisError
 
 from app.config import settings
 from app.core.ingestion.log_buffer import BufferedLog, append_logs, open_log_buffer, recent_logs
@@ -31,15 +33,17 @@ async def test_redis_ingestion_and_historical_query(client, db_session, viewer_h
     try:
         assert (await client.post("/ingest/v1/logs", json=payload)).status_code == 401
         added = await client.post("/ingest/v1/logs", json=payload, headers={"X-API-Key": key})
-        assert added.status_code == 202 and added.json() == {"accepted": 2}
+        assert added.status_code == 202, added.text
+        assert added.json() == {"accepted": 2}
         response = await client.get("/api/v1/logs", headers=viewer_headers,
                                     params={"service": service.name, "level": "error", "query": "CHECKOUT"})
         assert response.status_code == 200, response.text
         assert response.json()["buffer_available"] is True
         assert [item["source"] for item in response.json()["items"]] == ["redis", "postgresql"]
     finally:
-        async with open_log_buffer(settings.redis_url) as cache:
-            await cache.delete(f"reliai:logs:{service.id}")
+        with suppress(RedisError):
+            async with open_log_buffer(settings.redis_url) as cache:
+                await cache.delete(f"reliai:logs:{service.id}")
         await db_session.delete(service)
         await db_session.commit()
 

@@ -141,6 +141,8 @@ async def test_metrics_returns_newest_first_and_paginates(
         "error_rate",
         "p50_ms",
         "p95_ms",
+        "p99_ms",
+        "db_connection_pool_available",
         "collection_status",
         "error_message",
     }
