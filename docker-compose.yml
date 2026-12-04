@@ -45,6 +45,7 @@ services:
       - AUTOMATIC_DETECTION_ENABLED=${AUTOMATIC_DETECTION_ENABLED:-false}
       # Phase 4 signal ingestion (collector runs in the API lifespan).
       - ORDER_SERVICE_URL=http://order-service:8000
+      - USER_SERVICE_URL=http://user-service:8000
       - PROMETHEUS_URL=http://prometheus:9090
       - CHAOS_TOKEN=${CHAOS_TOKEN:-dev-chaos-token}
       - SIGNAL_COLLECTOR_ENABLED=true
@@ -104,8 +105,13 @@ services:
       - ./demo-services/shared:/app/shared
     environment:
       - SERVICE_NAME=user-service
+      - USER_DATABASE_URL=postgresql://reliai:password@postgres:5432/reliai
+      - CHAOS_TOKEN=${CHAOS_TOKEN:-dev-chaos-token}
       - RELIAI_LOG_INGEST_URL=http://backend:8000/ingest/v1/logs
       - INGEST_API_KEY=${INGEST_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   order-service:
     build:
@@ -117,6 +123,8 @@ services:
       - ./demo-services/order-service:/app
     environment:
       - SERVICE_NAME=order-service
+      - ORDER_CACHE_URL=redis://order-cache:6379/0
+      - USER_SERVICE_URL=http://user-service:8000
       - DATABASE_URL=postgresql+asyncpg://reliai:password@postgres:5432/reliai
       - DEMO_DB_SCHEMA=demo
       - CHAOS_TOKEN=${CHAOS_TOKEN:-dev-chaos-token}
@@ -125,6 +133,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      order-cache:
+        condition: service_healthy
+
+  order-cache:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
 
   prometheus:
     image: prom/prometheus:latest

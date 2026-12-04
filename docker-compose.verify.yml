@@ -8,6 +8,8 @@ services:
     ports: !reset []
   backend:
     init: true
+    env_file:
+      - ${RELIAI_VERIFY_ENV_FILE:-.env.example}
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_API_PORT:-18001}:8000"]
     command: sh -c "alembic upgrade head && python /scripts/seed_topology.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
     healthcheck:
@@ -27,7 +29,6 @@ services:
       TEST_DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai_acceptance_test
       CHAOS_TOKEN: reliai-local-verification
     volumes: !override
-      - ./.env:/app/.env:ro
       - ./scripts/seed_topology.py:/scripts/seed_topology.py:ro
       - ./tests:/verification/tests:ro
       - ./pytest.ini:/verification/pytest.ini:ro
@@ -43,6 +44,9 @@ services:
     environment:
       ENVIRONMENT: development
       REDIS_URL: redis://redis:6379/0
+      REDIS_CONNECT_TIMEOUT_SECONDS: "25"
+      REDIS_READ_TIMEOUT_SECONDS: "30"
+      OTEL_TRACES_EXPORTER: none
       TEST_DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai_acceptance_suite_test
     volumes:
       - ./tests:/verification/tests:ro
@@ -73,6 +77,9 @@ services:
       start_period: 90s
   api-gateway:
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_GATEWAY_PORT:-18080}:8000"]
+    depends_on:
+      order-service:
+        condition: service_healthy
     environment:
       INGEST_API_KEY: reliai-local-trace-verification
       GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS: "12"
@@ -80,10 +87,19 @@ services:
     ports: !reset []
     environment:
       INGEST_API_KEY: reliai-local-trace-verification
+      CHAOS_TOKEN: reliai-local-verification
   order-service:
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_ORDER_PORT:-18082}:8000"]
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5).close()"]
+      interval: 10s
+      timeout: 8s
+      retries: 10
+      start_period: 90s
     environment:
       CHAOS_TOKEN: reliai-local-verification
+      DB_POOL_TIMEOUT_SECONDS: "2"
   prometheus:
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_PROMETHEUS_PORT:-19090}:9090"]
   otel-collector:
