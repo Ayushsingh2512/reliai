@@ -28,15 +28,18 @@ class Evidence(BaseModel):
     observation: str
 
 
+FailureType = Literal[
+    "CODE_ERROR", "SERVICE_UNAVAILABLE", "DEPENDENCY_FAILURE", "RESOURCE_EXHAUSTION",
+    "PERFORMANCE_DEGRADATION", "CASCADING", "UNKNOWN",
+]
+
+
 class ProviderDiagnosis(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root_cause_summary: str = Field(min_length=1, max_length=1500)
     affected_component: str = Field(min_length=1, max_length=100)
-    failure_type: Literal[
-        "CODE_ERROR", "SERVICE_UNAVAILABLE", "DEPENDENCY_FAILURE", "RESOURCE_EXHAUSTION",
-        "PERFORMANCE_DEGRADATION", "UNKNOWN",
-    ]
+    failure_type: FailureType
     confidence: float = Field(ge=0, le=1)
     citation_ids: list[UUID] = Field(min_length=1, max_length=12)
     suggested_investigation: list[str] = Field(min_length=1, max_length=5)
@@ -62,7 +65,7 @@ async def run_provider(
             raise ProviderUnavailable("Mock provider is disabled")
         if fixture is None:
             raise ProviderUnavailable("The mock provider has no matching diagnosis fixture")
-        return fixture, "mock-s1"
+        return fixture, "mock"
 
     if not settings.llm_api_key or settings.llm_provider != "gemini":
         raise ProviderUnavailable("Configure LLM_PROVIDER=gemini and LLM_API_KEY for live diagnosis")
