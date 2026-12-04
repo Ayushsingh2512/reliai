@@ -35,6 +35,33 @@ class ServiceIncidentDay(DailyIncidents):
     high_or_critical: int
 
 
+class SloCompliance(BaseModel):
+    service_id: UUID
+    service: str
+    observed_windows: int
+    compliant_windows: int
+    success_target: float = 0.999
+    p99_target_ms: int = 500
+
+
+@router.get("/slo")
+async def slo_compliance(db: Database, days: Days = 7) -> list[SloCompliance]:
+    eligible = select(MetricSnapshot).where(
+        MetricSnapshot.timestamp >= start_of_period(days),
+        MetricSnapshot.metric_name == "http_metrics_window", MetricSnapshot.collection_status == "ok",
+        MetricSnapshot.metric_labels["collector"].as_string() == "signal",
+        MetricSnapshot.request_count > 0, MetricSnapshot.error_rate.is_not(None), MetricSnapshot.p99_ms.is_not(None),
+    ).subquery()
+    statement = select(
+        Service.id, Service.name, func.count(eligible.c.id),
+        func.count(eligible.c.id).filter(eligible.c.error_rate <= 0.001, eligible.c.p99_ms <= 500),
+    ).outerjoin(eligible, eligible.c.service_id == Service.id).where(Service.is_active.is_(True)).group_by(
+        Service.id, Service.name,
+    ).order_by(Service.name)
+    return [SloCompliance(service_id=service_id, service=name, observed_windows=count, compliant_windows=good)
+            for service_id, name, count, good in await db.execute(statement)]
+
+
 def start_of_period(days: int) -> datetime:
     return datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
 

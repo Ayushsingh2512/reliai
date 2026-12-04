@@ -3,18 +3,36 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.api.routers.demo import find_diagnosis
+from app.core.diagnosis_provider import ProviderMode
 from app.database import get_db
 from app.models.incident import Incident
 from app.models.rca import RCAResult
 
 router = APIRouter(prefix="/analysis", tags=["analysis"], dependencies=[Depends(get_current_active_user)])
 Database = Annotated[AsyncSession, Depends(get_db)]
+
+
+@router.post("/{incident_id}/trigger", status_code=202)
+async def queue_diagnosis(incident_id: UUID, db: Database, mode: ProviderMode = ProviderMode.OFFLINE) -> dict[str, str]:
+    from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
+
+    from app.tasks import celery_app
+
+    if not await db.scalar(select(Incident.id).where(Incident.id == incident_id)):
+        raise HTTPException(status_code=404, detail="Incident not found")
+    try:
+        job = await run_in_threadpool(celery_app.send_task, "reliai.run_diagnosis",
+                                      args=[str(incident_id), mode.value])
+    except OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Diagnosis queue is unavailable") from exc
+    return {"incident_id": str(incident_id), "task_id": str(job.id)}
 
 
 class SavedAnalysis(BaseModel):
