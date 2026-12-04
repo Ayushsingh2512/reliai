@@ -2,10 +2,12 @@
 
 import argparse
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from time import monotonic, sleep
 from typing import TypeVar
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import Browser, Error, Page, expect, sync_playwright
@@ -30,12 +32,26 @@ def eventually(read: Callable[[], T | None], timeout: float = 35) -> T:
 def signed_in(browser: Browser, workbench: str) -> Page:
     page = browser.new_page()
     page.set_default_timeout(60_000)
+    def report_request_failure(request) -> None:
+        path = urlsplit(request.url).path
+        if path.startswith("/api/"):
+            print(f"Browser request failed: {request.method} {path} ({request.failure})", flush=True)
+
+    def report_server_error(response) -> None:
+        path = urlsplit(response.url).path
+        if path.startswith("/api/") and response.status >= 500:
+            print(f"Browser received HTTP {response.status}: {response.request.method} {path}", flush=True)
+
+    page.on("requestfailed", report_request_failure)
+    page.on("response", report_server_error)
     page.goto(workbench, wait_until="domcontentloaded", timeout=120_000)
     page.get_by_role("button", name="Create a local account").click()
     page.get_by_label("Email").fill(f"acceptance-{uuid4()}@example.com")
     page.get_by_label("Password").fill("Local-Acceptance-Password")
     with page.expect_response(lambda response: response.url.endswith("/auth/login"), timeout=120_000) as logged_in:
-        page.get_by_role("button", name="Create account", exact=True).click()
+        with page.expect_response(lambda response: response.url.endswith("/auth/register"), timeout=90_000) as registered:
+            page.get_by_role("button", name="Create account", exact=True).click()
+        assert registered.value.ok, f"Registration returned HTTP {registered.value.status}"
     assert logged_in.value.ok, logged_in.value.status
     expect(page.get_by_role("heading", name="Investigations")).to_be_visible()
     return page
@@ -154,7 +170,9 @@ def verify_detection(page: Page, api: str, gateway: str, order: str, token: str)
         assert [item["id"] for item in new_incidents()] == [incident_id]
 
         page.get_by_role("button", name="Refresh list").click()
-        page.get_by_role("button", name=AUTO_TITLE).first.click()
+        page.get_by_role("button", name=re.compile(
+            rf"^{re.escape(AUTO_TITLE)}.*{re.escape(incident_id[:8])}$",
+        )).click()
         latest = page.get_by_text("3 linked polls", exact=False)
         expect(latest).to_be_visible()
         expect(latest.locator("time")).to_have_attribute("datetime", third["latest_poll_at"] + "Z")
@@ -186,11 +204,20 @@ def verify_monitoring(page: Page, gateway: str) -> None:
 
     navigation.get_by_role("link", name="Dependencies", exact=True).click()
     expect(page.get_by_role("heading", name="Dependencies", exact=True)).to_be_visible()
-    expect(page.locator(".topology").get_by_role("link", name="user-service", exact=True)).to_be_visible()
+    graph = page.get_by_role("region", name="Service topology")
+    expect(graph.get_by_role("link", name=re.compile(r"^user-service(?:\s|$)"))).to_be_visible()
+    expect(graph.get_by_role("link", name=re.compile(r"^api-gateway(?:\s|$)"))).to_be_visible()
+    order_node = graph.get_by_role("link", name=re.compile(r"^order-service(?:\s|$)"))
+    expect(order_node).to_be_visible()
+    order_node.click()
+    expect(page).to_have_url(re.compile(r"/services/[a-f0-9-]{36}$"))
+    expect(page.get_by_role("heading", name="Metric snapshots")).to_be_visible()
 
     navigation.get_by_role("link", name="Analytics", exact=True).click()
     expect(page.get_by_role("heading", name="Daily incidents in UTC")).to_be_visible()
     expect(page.locator("meter")).to_have_count(7)
+    expect(page.get_by_role("heading", name="Incidents by service and day")).to_be_visible()
+    expect(page.locator(".heatmap").get_by_role("rowheader", name="order-service", exact=True)).to_be_visible()
 
     navigation.get_by_role("link", name="Diagnoses", exact=True).click()
     expect(page.get_by_role("heading", name="Saved diagnoses")).to_be_visible()
@@ -221,11 +248,15 @@ def main() -> None:
     parser.add_argument("--flow", choices=["both", "sample", "detection", "monitoring"], default="both")
     args = parser.parse_args()
     expect.set_options(timeout=60_000)
-    restart = ["docker", "--context", "desktop-linux", "compose", "-f", "docker-compose.yml",
-               "-f", "docker-compose.verify.yml", "-p", args.project, "restart", "backend"]
+    env_file = os.getenv("RELIAI_VERIFY_ENV_FILE", ".env.example")
+    compose = ["docker", "--context", "desktop-linux", "compose", "--env-file", env_file, "-f", "docker-compose.yml",
+               "-f", "docker-compose.verify.yml", "-p", args.project]
 
     def restart_backend() -> None:
-        subprocess.run(restart, check=True, timeout=180)
+        subprocess.run([*compose, "restart", "backend"], check=True, timeout=180)
+        subprocess.run([
+            *compose, "up", "--no-build", "--no-recreate", "--no-deps", "--wait", "--wait-timeout", "360", "backend",
+        ], check=True, timeout=420)
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=args.channel)
