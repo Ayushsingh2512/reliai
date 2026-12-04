@@ -478,6 +478,11 @@ after at least one experiment run.
 
 **Goal:** Execute the complete paired experiment protocol and collect all evaluation data.
 
+The local smoke runner covers S1–S8, and the batch runner creates an isolated
+Compose project for each attempted detection condition. Live scenario acceptance,
+the full comparison matrix, and blind grading are tracked in the
+[evaluation plan](../research/evaluation-plan.md).
+
 **Components:**
 - `experiments/scenarios/*.py` — all 8 scenario scripts finalised and reviewed
 - `experiments/runner.py` — CLI batch runner with automated environment reset

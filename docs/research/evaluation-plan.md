@@ -41,8 +41,8 @@ All experiments run against the ReliAI demo environment:
 
 ### 2.2 Failure Scenarios (Ground Truth Dataset)
 
-Eight deterministic failure scenarios are implemented in `experiments/scenarios/`.
-Each scenario has a precisely known ground truth injection point.
+The protocol specifies eight deterministic failure scenarios. Each scenario has
+a predefined injection point and ground truth.
 
 | ID | Scenario | Injected At | Ground Truth Root Cause | Expected Affected Services |
 |---|---|---|---|---|
@@ -55,8 +55,79 @@ Each scenario has a precisely known ground truth injection point.
 | S7 | Cascading failure | user-service → order-service | Upstream failure propagation | all |
 | S8 | Memory pressure | order-service | Resource exhaustion | order-service |
 
+The local S4 runner can target `order-service` or `user-service` separately.
+It measures PostgreSQL query p99 separately from request p99 and records both
+as diagnosis evidence. The order-service smoke passed on December 4 and recorded
+a PostgreSQL query p99 of 3,039.04 ms and a 22 ms gateway request after recovery.
+The branch smokes exercise service-specific fault injection. The joint
+workload was also verified in threshold mode. Repeated paired trials
+remain required for the study.
+In the first joint smoke, order-service evidence was attached to a
+query-latency incident created during the preceding S3 pool exhaustion.
+Order-service now times SQL after the connection checkout completes.
+The corrected S3 run produced one incident after 7,332 ms and recovered
+15 pool slots. [Initial joint S4 attempt](../../experiments/results/2026-12-04-s4-joint-incomplete.json)
+[Corrected S3 rerun](../../experiments/results/2026-12-04-s3-compatibility-smoke.json)
+The corrected joint smoke detected order-service in 16,985 ms and
+user-service in 16,968 ms, with one incident per service. Both diagnoses
+cited PostgreSQL query latency, both services recovered, and resolution
+persisted. [Raw joint S4 measurements](../../experiments/results/2026-12-04-s4-compatibility-smoke.json)
+The first user-service attempt stopped before fault injection because it
+could not sustain the healthy gateway baseline. This attempt contributes
+zero detection samples. [Raw attempt](../../experiments/results/2026-12-04-s4-user-first-attempt.json)
+The second attempt found an unrelated order p99 incident during baseline.
+A single slow request had appeared in consecutive overlapping windows.
+The order latency detector now requires a new slow request when both polls
+contain the request marker. [Second raw attempt](../../experiments/results/2026-12-04-s4-user-retry-incomplete.json)
+The user-service retry sustained 31 healthy requests, then detected incident
+`b020e6ec-9cb9-4e0b-b05d-e5225fd64528` after 13,981 ms. PostgreSQL query p99
+rose from 121.53 ms to 2,459.36 ms and recovered to 1.16 ms. Two linked polls
+were cited in the saved offline PostgreSQL diagnosis, and resolution persisted.
+[Raw S4 user-service measurements](../../experiments/results/2026-12-04-s4-user-threshold-smoke.json)
+For this and the S1–S3 smoke results and acceptance status, see the
+[README](../../README.md#measured-evaluation-results).
+
 Each scenario is repeated **5 times per condition** (detection mode, RCA mode) to account
 for timing variability.
+
+The local S5 harness stops the order snapshot Redis container while telemetry
+continues using its own Redis instance. S6 stops user-service and checks both
+the gateway user route and the checkout route that includes user details.
+S7 makes user lookups return 503 with the health endpoint still available,
+then requires error evidence from user-service, order-service and the gateway
+along the configured dependency chain. S8 records process RSS while the demo
+holds a bounded 480 MiB allocation and applies a controlled request slowdown.
+
+The first S5 run detected the Redis failure and recovered, then exposed a
+second incident for the latency caused by that same failure. After the
+collector gave the Redis signal priority, the rerun recorded one HIGH
+incident in 5,048 ms. Two Redis operation error readings of 7.69% and 40%
+were linked and cited. The rolling error rate recovered to 0% and resolution
+persisted. [First run](../../experiments/results/2026-12-04-s5-first-smoke.json)
+[Verified rerun](../../experiments/results/2026-12-04-s5-threshold-smoke.json)
+
+S6 detected a CRITICAL user outage in 35,918 ms. The incident retained
+four failed health checks and the saved diagnosis cited the first two.
+Both the direct user route and the checkout route recovered to HTTP 200.
+The smoke stopped while formatting its report, so a follow-up request
+verified the saved diagnosis and persisted resolution. The corrected
+runner then passed end to end and opened one CRITICAL incident in 41,602 ms
+after 29 healthy rounds. It retained three failed health checks, cited the
+first two, verified both routes and the collector recovered, and persisted
+resolution.
+[Interrupted run](../../experiments/results/2026-12-04-s6-final-incomplete.json)
+[Resumed lifecycle](../../experiments/results/2026-12-04-s6-resumed-lifecycle.json)
+[Verified rerun](../../experiments/results/2026-12-04-s6-threshold-smoke.json)
+
+S7 detected one gateway-to-order-to-user cascade in 23,096 ms. Its
+deterministic diagnosis cited the three services and attributed the
+failure to user-service. Checkout recovered to HTTP 200. S8 detected
+one memory-pressure incident in 9,630 ms. The linked readings recorded
+593,842,176 bytes RSS and 984.45 ms request p99. Memory recovered to
+90,673,152 bytes and the gateway request took 66 ms. Both runs retained
+their original evidence and persisted resolution.
+[S7 raw measurements](../../experiments/results/2026-12-04-s7-threshold-smoke.json)
+[S8 raw measurements](../../experiments/results/2026-12-04-s8-threshold-smoke.json)
 
 ### 2.3 Independent Variables (Experimental Conditions)
 
@@ -416,7 +487,29 @@ This yields: **80 detection evaluations** (8 scenarios × 5 reps × 2 detection 
 **Purpose:** Prevent contamination between runs. A run may leave: open database connections,
 Redis state, log buffer entries, uncommitted transactions, Celery tasks in queue.
 
-**Reset steps (automated, executed by `experiments/runner.py`):**
+The local runner creates a new Compose project for each attempted detection
+condition, with fresh PostgreSQL and Redis volumes and a new Prometheus
+process. It checks the PostgreSQL API, gateway user and order routes, and all
+four Prometheus targets. It also checks for pre-existing open incidents before
+starting the workload. Result rows include the seed, build image IDs, run
+conditions and completion or failure status. The runner stops each trial at
+the end and retains its named volumes.
+
+The smoke implementation deduplicates repeated polls in threshold mode.
+Section 6.1 specifies independent baseline incidents, so the smoke output
+cannot be used as the independent-baseline result for a deduplication comparison.
+
+The S1 pilot attempted **2** detection runs and completed both. Seed
+`20261204` assigned hybrid first. Each run used a fresh Compose project,
+a 110-second baseline, and a 10-second collector interval. Hybrid detected
+after 19,478 ms with a correlation score of 0.6533. Threshold detected
+after 19,467 ms. Each had one incident. The pilot recorded all five S1
+comparative RCA conditions as blocked and produced no blind grades.
+These are single-run observations. The planned repeated study remains open.
+[Raw pilot](../../experiments/results/2026-12-04-s1-paired-pilot.jsonl)
+[Pilot CSV](../../experiments/results/2026-12-04-s1-paired-pilot-summary.csv)
+
+**Reset steps for an environment reused between comparative runs:**
 
 ```
 1. Stop failure injection (if still active)
