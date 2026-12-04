@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from time import perf_counter
-from typing import Annotated
+from typing import Annotated, NamedTuple
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,9 +13,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.config import settings
-from app.core.detection import HTTP_5XX_RULE
+from app.core.detection import (
+    CASCADE_EVIDENCE,
+    CASCADE_RULE,
+    DB_LATENCY_EVIDENCE,
+    DB_LATENCY_SERVICES,
+    HEALTH_EVIDENCE,
+    HTTP_5XX_RULE,
+    LATENCY_EVIDENCE,
+    LATENCY_RULE,
+    MEMORY_EVIDENCE,
+    MEMORY_RULE,
+    POOL_EVIDENCE,
+    POOL_RULE,
+    REDIS_EVIDENCE,
+    REDIS_RULE,
+    USER_UNAVAILABLE_RULE,
+)
 from app.core.diagnosis_provider import (
     Evidence,
+    FailureType,
     ProviderDiagnosis,
     ProviderMode,
     ProviderUnavailable,
@@ -26,12 +43,56 @@ from app.database import get_db
 from app.models.incident import DetectionMode, Incident, IncidentEvent, IncidentStatus, Severity
 from app.models.rca import RCAResult
 from app.models.remediation import Recommendation
-from app.models.signal import LogSnapshot, MetricSnapshot
+from app.models.signal import INCIDENT_RESOLUTION_LOG, LogSnapshot, MetricSnapshot
 from app.models.topology import Service, ServiceType
 from app.schemas.incident import IncidentResponse
 
 SAMPLE_RULE = "demo_s1_http_5xx"
 SAMPLE_SERVICE = "demo-s1-order-service"
+
+
+class MetricBaseline(NamedTuple):
+    component: str
+    failure_type: FailureType
+    confidence: float
+    summary: str
+    next_step: str
+    minimum_evidence: int = 1
+
+
+METRIC_BASELINES = {
+    LATENCY_RULE: MetricBaseline(
+        "order-service", "UNKNOWN", 0.30,
+        "Order-service p99 increased across consecutive polls. The cause is undetermined.",
+        "Inspect slow request traces and compare gateway and order-service latencies.", 2,
+    ),
+    POOL_RULE: MetricBaseline(
+        "postgresql", "RESOURCE_EXHAUSTION", 0.88,
+        "The order service exhausted its PostgreSQL connection pool while requests were failing.",
+        "Inspect checked-out database connections and identify requests holding them.",
+    ),
+    REDIS_RULE: MetricBaseline(
+        "redis", "DEPENDENCY_FAILURE", 0.85,
+        "Redis cache operations failed alongside order-service requests.",
+        "Check Redis reachability and correlate cache failures with failed order requests.",
+    ),
+    USER_UNAVAILABLE_RULE: MetricBaseline(
+        "user-service", "SERVICE_UNAVAILABLE", 0.90,
+        "The user service was unavailable across two consecutive health checks.",
+        "Inspect user-service process health and its route through the gateway.", 2,
+    ),
+    CASCADE_RULE: MetricBaseline(
+        "user-service", "CASCADING", 0.75,
+        "User lookups failed upstream of the order service and the gateway.",
+        "Trace failing checkout requests from the gateway through orders to user lookups.", 3,
+    ),
+    MEMORY_RULE: MetricBaseline(
+        "order-service", "RESOURCE_EXHAUSTION", 0.80,
+        "Order-service resident memory exceeded 500 MB while requests slowed.",
+        "Inspect allocations and compare resident memory with order request latency.",
+    ),
+}
+METRIC_RULES = (*METRIC_BASELINES, *DB_LATENCY_SERVICES)
 
 
 def require_demo() -> None:
@@ -161,7 +222,10 @@ async def collect_evidence(
         select(MetricSnapshot).where(MetricSnapshot.incident_id == incident_id)
     )).scalar_one()
     log = (await db.execute(
-        select(LogSnapshot).where(LogSnapshot.incident_id == incident_id)
+        select(LogSnapshot).where(
+            LogSnapshot.incident_id == incident_id,
+            LogSnapshot.entries[0]["event"].as_string().is_distinct_from(INCIDENT_RESOLUTION_LOG),
+        )
     )).scalar_one()
     return metric, log, [
         Evidence(
@@ -182,6 +246,66 @@ async def find_diagnosis(db: Database, incident_id: UUID) -> RCAResult | None:
     )).scalar_one_or_none()
 
 
+async def metric_investigation(db: Database, incident_id: UUID, *, rule: str) -> list[Evidence]:
+    database_service = DB_LATENCY_SERVICES.get(rule)
+    if rule == CASCADE_RULE:
+        cascade = await db.execute(select(MetricSnapshot, Service.name).join(Service).where(
+            MetricSnapshot.incident_id == incident_id, MetricSnapshot.metric_name == CASCADE_EVIDENCE,
+        ).order_by(MetricSnapshot.timestamp, Service.name).limit(3))
+        return [
+            Evidence(id=row.id, kind="Metric", service=service,
+                     observation=f"{row.timestamp.isoformat()}Z · {service} error rate {row.value:.1%}.")
+            for row, service in cascade if row.value is not None
+        ]
+    metric_name = {
+        REDIS_RULE: REDIS_EVIDENCE, USER_UNAVAILABLE_RULE: HEALTH_EVIDENCE, MEMORY_RULE: MEMORY_EVIDENCE,
+        POOL_RULE: POOL_EVIDENCE,
+    }.get(rule, DB_LATENCY_EVIDENCE if database_service else LATENCY_EVIDENCE)
+    metrics = await db.scalars(select(MetricSnapshot).where(
+        MetricSnapshot.incident_id == incident_id, MetricSnapshot.metric_name == metric_name,
+    ).order_by(MetricSnapshot.timestamp, MetricSnapshot.id).limit(2))
+    if rule == POOL_RULE:
+        return [
+            Evidence(id=row.id, kind="Metric", service="postgresql",
+                     observation=f"{row.timestamp.isoformat()}Z · {row.value:.0f} available PostgreSQL pool slots.")
+            for row in metrics if row.value is not None
+        ]
+    if rule == MEMORY_RULE:
+        return [
+            Evidence(id=row.id, kind="Metric", service="order-service",
+                     observation=f"{row.timestamp.isoformat()}Z · Resident memory {row.value:,.0f} bytes "
+                                 f"alongside request p99 {row.p99_ms} ms.")
+            for row in metrics if row.value is not None
+        ]
+    if rule == USER_UNAVAILABLE_RULE:
+        return [
+            Evidence(id=row.id, kind="Metric", service="user-service",
+                     observation=f"{row.timestamp.isoformat()}Z · User-service health check failed.")
+            for row in metrics
+        ]
+    if rule == REDIS_RULE:
+        return [
+            Evidence(id=row.id, kind="Metric", service="redis",
+                     observation=f"{row.timestamp.isoformat()}Z · Redis operation error rate {row.value:.1%} on order-service")
+            for row in metrics if row.value is not None
+        ]
+    if database_service:
+        return [
+            Evidence(
+                id=row.id, kind="Metric", service="postgresql",
+                observation=f"{row.timestamp.isoformat()}Z · PostgreSQL query p99 {row.value} ms "
+                            f"alongside {database_service} request p99 {row.p99_ms} ms",
+            ) for row in metrics
+        ]
+    return [
+        Evidence(
+            id=row.id, kind="Metric", service="order-service",
+            observation=f"{row.timestamp.isoformat()}Z · p99 latency {row.p99_ms} ms over "
+                        f"{row.request_count} requests in {row.window_seconds}s",
+        ) for row in metrics
+    ]
+
+
 async def investigation_evidence(
     db: Database, incident_id: UUID, *, detected: bool,
 ) -> tuple[MetricSnapshot, LogSnapshot, list[Evidence]]:
@@ -191,7 +315,10 @@ async def investigation_evidence(
             .order_by(MetricSnapshot.timestamp, MetricSnapshot.id).limit(2)
         )
         logs = await db.scalars(
-            select(LogSnapshot).where(LogSnapshot.incident_id == incident_id)
+            select(LogSnapshot).where(
+                LogSnapshot.incident_id == incident_id,
+                LogSnapshot.entries[0]["event"].as_string().is_distinct_from(INCIDENT_RESOLUTION_LOG),
+            )
             .order_by(LogSnapshot.window_start, LogSnapshot.id).limit(10)
         )
         metric_rows = list(metrics)
@@ -222,12 +349,18 @@ async def investigation_evidence(
 @router.get("/incidents/{incident_id}/investigation", response_model=Investigation)
 async def get_investigation(incident_id: UUID, db: Database) -> Investigation:
     detected = await db.scalar(detected_incidents().where(Incident.id == incident_id))
-    if detected is None:
-        await load_sample(db, incident_id)
-    _, _, evidence = await investigation_evidence(db, incident_id, detected=detected is not None)
+    latency = await db.scalar(select(Incident).where(
+        Incident.id == incident_id, Incident.created_by_rule.in_(METRIC_RULES),
+    ))
+    if latency is not None:
+        evidence = await metric_investigation(db, incident_id, rule=latency.created_by_rule or "")
+    else:
+        if detected is None:
+            await load_sample(db, incident_id)
+        _, _, evidence = await investigation_evidence(db, incident_id, detected=detected is not None)
     result = await find_diagnosis(db, incident_id)
     linked_poll_count, latest_poll_at = (None, None)
-    if detected is not None:
+    if detected is not None or latency is not None:
         linked_poll_count, latest_poll_at = (await db.execute(
             select(func.count(), func.max(MetricSnapshot.timestamp))
             .where(MetricSnapshot.incident_id == incident_id)
@@ -272,7 +405,10 @@ async def analyse_sample(
     detected = await db.scalar(
         detected_incidents().where(Incident.id == incident_id).with_for_update()
     )
-    incident = detected if detected is not None else await load_sample(db, incident_id, lock=True)
+    latency = await db.scalar(select(Incident).where(
+        Incident.id == incident_id, Incident.created_by_rule.in_(METRIC_RULES),
+    ).with_for_update()) if detected is None else None
+    incident = detected or latency or await load_sample(db, incident_id, lock=True)
     result = await find_diagnosis(db, incident_id)
     if result is not None:
         saved_mode = (ProviderMode.MOCK if result.is_mock else
@@ -282,16 +418,42 @@ async def analyse_sample(
         return Diagnosis.model_validate(result)
 
     started = perf_counter()
-    metric, log, evidence = await investigation_evidence(db, incident_id, detected=detected is not None)
-    diagnosis = run_s1_baseline(metric, log, evidence, started, detected=detected is not None)
+    failure_type: FailureType
+    diagnosis: Diagnosis | None
+    if latency is not None:
+        rule = latency.created_by_rule or ""
+        evidence = await metric_investigation(db, incident_id, rule=rule)
+        database_service = DB_LATENCY_SERVICES.get(rule)
+        baseline = METRIC_BASELINES.get(rule)
+        if database_service:
+            baseline = MetricBaseline(
+                "postgresql", "RESOURCE_EXHAUSTION", 0.82,
+                f"PostgreSQL query latency is contributing to elevated {database_service} request latency.",
+                f"Inspect slow {database_service} requests and compare application and database time.",
+            )
+        if baseline is None or len(evidence) < baseline.minimum_evidence:
+            raise HTTPException(status_code=409, detail="Linked measurements are incomplete")
+        if rule == CASCADE_RULE and {item.service for item in evidence} != {"user-service", "order-service", "api-gateway"}:
+            raise HTTPException(status_code=409, detail="Linked cascade measurements are incomplete")
+        failure_type = baseline.failure_type
+        diagnosis = Diagnosis(
+            rca_mode="RCA_BASELINE", is_mock=False, root_cause_summary=baseline.summary,
+            affected_component=baseline.component, failure_type=failure_type, adjusted_confidence=baseline.confidence,
+            evidence_used=evidence, suggested_investigation=[baseline.next_step],
+            analysis_duration_ms=round((perf_counter() - started) * 1000),
+        )
+    else:
+        metric, log, evidence = await investigation_evidence(db, incident_id, detected=detected is not None)
+        diagnosis = run_s1_baseline(metric, log, evidence, started, detected=detected is not None)
+        failure_type = "CODE_ERROR"
     model_used = None
     raw_confidence = None
     if mode is not ProviderMode.OFFLINE:
         fixture = ProviderDiagnosis(
             root_cause_summary=diagnosis.root_cause_summary,
-            affected_component="order-service",
-            failure_type="CODE_ERROR",
-            confidence=0.70,
+            affected_component=diagnosis.affected_component or "order-service",
+            failure_type=failure_type,
+            confidence=diagnosis.adjusted_confidence or 0,
             citation_ids=[item.id for item in diagnosis.evidence_used],
             suggested_investigation=diagnosis.suggested_investigation,
         ) if diagnosis else None
