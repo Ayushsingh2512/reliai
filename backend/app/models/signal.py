@@ -73,6 +73,7 @@ class MetricSnapshot(Base):
     error_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     p50_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     p95_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p99_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     collection_status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="ok", server_default=text("'ok'")
     )
@@ -81,6 +82,9 @@ class MetricSnapshot(Base):
     incident: Mapped[Incident | None] = relationship(
         "Incident", back_populates="metric_snapshots"
     )
+
+
+INCIDENT_RESOLUTION_LOG = "INCIDENT_RESOLVED"
 
 
 class LogSnapshot(Base):

@@ -17,6 +17,8 @@ class MetricSnapshotResponse(BaseModel):
     error_rate: float | None
     p50_ms: float | None
     p95_ms: float | None
+    p99_ms: float | None
+    db_connection_pool_available: int | None
     collection_status: str
     error_message: str | None
 
