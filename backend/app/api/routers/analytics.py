@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.database import get_db
-from app.models.incident import Incident, IncidentStatus
+from app.models.incident import Incident, IncidentStatus, Severity
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import Service
 
@@ -28,6 +28,11 @@ class ServiceResolution(BaseModel):
     service: str
     resolved_incidents: int
     mean_seconds: float
+
+
+class ServiceIncidentDay(DailyIncidents):
+    service_id: UUID
+    high_or_critical: int
 
 
 def start_of_period(days: int) -> datetime:
@@ -60,3 +65,20 @@ async def service_resolution_times(db: Database, days: Days = 30) -> list[Servic
     ).group_by(Service.id, Service.name).order_by(Service.name)
     return [ServiceResolution(service_id=service_id, service=name, resolved_incidents=count, mean_seconds=float(mean))
             for service_id, name, count, mean in await db.execute(statement)]
+
+
+@router.get("/service-incidents")
+async def service_incident_frequency(db: Database, days: Days = 7) -> list[ServiceIncidentDay]:
+    evidence = union(select(MetricSnapshot.incident_id, MetricSnapshot.service_id),
+                     select(LogSnapshot.incident_id, LogSnapshot.service_id)).subquery()
+    start = start_of_period(days)
+    day = func.date_trunc("day", Incident.detected_at)
+    statement = select(
+        evidence.c.service_id, day, func.count(),
+        func.count().filter(Incident.severity.in_((Severity.HIGH.value, Severity.CRITICAL.value))),
+    ).select_from(evidence).join(Incident, Incident.id == evidence.c.incident_id).where(
+        Incident.detected_at >= start, Incident.detected_at < start + timedelta(days=days),
+        Incident.status != IncidentStatus.FALSE_POSITIVE.value,
+    ).group_by(evidence.c.service_id, day).order_by(day, evidence.c.service_id)
+    return [ServiceIncidentDay(service_id=service_id, day=bucket.date(), count=count, high_or_critical=high)
+            for service_id, bucket, count, high in await db.execute(statement)]
