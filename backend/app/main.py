@@ -19,6 +19,7 @@ from app.api.routers import (
     metrics,
     remediation,
     signals,
+    study,
     topology,
     traces,
 )
@@ -34,7 +35,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Run the Phase 4 collector in-process; it never takes the API down."""
     stop = asyncio.Event()
     collectors = []
-    if settings.signal_collector_enabled:
+    if settings.signal_collector_enabled and not settings.celery_signal_collection:
         collectors.append(create_collector())
         if settings.user_service_url:
             collectors.append(create_collector(
@@ -70,6 +71,7 @@ app.include_router(demo.router, prefix="/api/v1")
 app.include_router(metrics.router, prefix="/api/v1")
 app.include_router(analytics.router, prefix="/api/v1")
 app.include_router(analysis.router, prefix="/api/v1")
+app.include_router(study.router, prefix="/api/v1")
 app.include_router(topology.router, prefix="/api/v1")
 app.include_router(remediation.router, prefix="/api/v1")
 app.include_router(traces.router)
