@@ -8,6 +8,7 @@ import random
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, sleep
@@ -93,19 +94,52 @@ def wait_healthy(ports: dict[str, str], timeout: int) -> None:
     raise RuntimeError(f"Readiness deadline exceeded during {last_check}")
 
 
-def run_trial(args: argparse.Namespace, repetition: int, scenario: str, mode: str) -> dict:
+def read_rca_context(ports: dict[str, str], measurement: dict) -> dict | None:
+    alerts = [alert for branch in measurement.get("branches", [measurement])
+              for alert in branch.get("alerts", []) if alert["attributable"]]
+    if not alerts:
+        return None
+    target = min(alerts, key=lambda alert: (alert["latency_ms"], alert["id"]))
+    with httpx.Client(base_url=f"http://127.0.0.1:{ports['API']}/api/v1", timeout=20, trust_env=False) as client:
+        identity = {"email": f"study-evidence-{uuid4()}@example.com", "password": "Local-Study-Evidence-Only"}
+        client.post("/auth/register", json=identity).raise_for_status()
+        token = client.post("/auth/login", json=identity).raise_for_status().json()["access_token"]
+        response = client.get(f"/experiments/incidents/{target['id']}/context",
+                              headers={"Authorization": f"Bearer {token}"}).raise_for_status().json()
+        return {"incident_id": target["id"], **response}
+
+
+def smoke_observations(stderr: str | bytes | None) -> list[dict]:
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    observations = []
+    for line in (stderr or "").splitlines():
+        if line.startswith("SMOKE_EVENT "):
+            try:
+                observations.append(json.loads(line.removeprefix("SMOKE_EVENT ")))
+            except json.JSONDecodeError:
+                continue
+    return observations
+
+
+def run_trial(
+    args: argparse.Namespace, repetition: int, scenario: str, mode: str, record_attempt: Callable[[dict], None],
+) -> dict:
     project = f"reliai-verify-eval-{scenario.lower()}-{repetition}-{uuid4().hex[:10]}"
     ports = available_ports()
     env = {**os.environ, **{f"RELIAI_VERIFY_{name}_PORT": port for name, port in ports.items()},
            "RELIAI_VERIFY_ENV_FILE": ".env.example", "RELIAI_VERIFY_DETECTION_MODE": mode,
+           "RELIAI_VERIFY_FORMAL_DETECTION": str(args.formal).lower(),
            "RELIAI_VERIFY_COLLECTOR_INTERVAL_SECONDS": str(args.collector_interval)}
     report = {
         "repetition": repetition, "scenario": scenario, "mode": mode, "project": project, "ports": ports,
         "started_at": datetime.now(UTC).isoformat(), "image_ids": args.image_ids,
         "collector_interval_seconds": args.collector_interval, "baseline_seconds": args.baseline_seconds,
         "observation_seconds": args.observation_seconds,
-        "workload": "Sequential gateway requests, two-second pause between requests before detection",
+        "formal_study": args.formal,
+        "workload": "Sequential gateway requests with a two-second pause between requests",
     }
+    record_attempt({"type": "attempt", **report})
     command = compose(project)
     try:
         for service, image in args.image_ids.items():
@@ -120,7 +154,9 @@ def run_trial(args: argparse.Namespace, repetition: int, scenario: str, mode: st
         )
         if scenario == "S4":
             smoke += ("--s4-service", "both")
-        if scenario in ("S5", "S6"):
+        if args.formal:
+            smoke += ("--formal",)
+        if scenario not in ("S4", "S7"):
             invocation = (
                 sys.executable, "experiments/s1_smoke.py", *smoke, "--compose-project", project,
                 "--api", f"http://127.0.0.1:{ports['API']}", "--gateway", f"http://127.0.0.1:{ports['GATEWAY']}",
@@ -135,10 +171,7 @@ def run_trial(args: argparse.Namespace, repetition: int, scenario: str, mode: st
         result = subprocess.run(invocation, cwd=ROOT, env=env, input=source, text=True, encoding="utf-8",
                                 check=False, capture_output=True,
                                 timeout=args.baseline_seconds + args.observation_seconds + 240)
-        report["observations"] = [
-            json.loads(line.removeprefix("SMOKE_EVENT "))
-            for line in result.stderr.splitlines() if line.startswith("SMOKE_EVENT ")
-        ]
+        report["observations"] = smoke_observations(result.stderr)
         if result.stdout.strip():
             report["measurement"] = json.loads(result.stdout)
         if result.returncode and report.get("measurement") and report["measurement"]["observed_detection_ms"] is None:
@@ -148,6 +181,15 @@ def run_trial(args: argparse.Namespace, repetition: int, scenario: str, mode: st
             report["failure"] = result.stderr.strip().splitlines()[-1:] or ["Smoke exited without a result"]
         else:
             report["status"] = "completed"
+        if args.formal and mode == "THRESHOLD_ONLY" and report["status"] == "completed":
+            try:
+                report["rca_context"] = read_rca_context(ports, report["measurement"])
+            except httpx.HTTPError as exc:
+                report["rca_context_unavailable"] = type(exc).__name__
+    except subprocess.TimeoutExpired as exc:
+        report["status"] = "failed"
+        report["failure"] = [f"A trial step exceeded its {exc.timeout}-second subprocess deadline"]
+        report["observations"] = smoke_observations(exc.stderr)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         report["status"] = "failed"
         report["failure"] = [str(exc)]
@@ -162,6 +204,16 @@ def run_trial(args: argparse.Namespace, repetition: int, scenario: str, mode: st
     return report
 
 
+def resume_records(path: Path, plan: dict) -> set[tuple[str, int, str, str]]:
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not records or records[0] != plan:
+        raise ValueError("The existing trial file was created with different source, images, or run settings")
+    return {
+        (row["type"], row["repetition"], row["scenario"], row["mode"])
+        for row in records[1:] if row.get("status") in {"completed", "not_detected", "blocked"}
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image-project", required=True, help="Project containing the current built source images")
@@ -173,6 +225,8 @@ def main() -> None:
     parser.add_argument("--baseline-seconds", type=int, default=110)
     parser.add_argument("--observation-seconds", type=int, default=600)
     parser.add_argument("--startup-timeout", type=int, default=420)
+    parser.add_argument("--formal", action="store_true", help="Run the formal detectors through a fixed fault window")
+    parser.add_argument("--resume", action="store_true", help="Resume a matching results file")
     args = parser.parse_args()
     args.image_ids = {
         service: subprocess.check_output(
@@ -181,30 +235,40 @@ def main() -> None:
         ).strip() for service in BUILT_SERVICES
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("x", encoding="utf-8") as results:
+    plan = {"type": "plan", "seed": args.seed, "planned_detection_runs": 80, "planned_rca_runs": 200,
+            "selected_scenarios": list(args.scenarios), "requested_repetitions": args.repetitions,
+            "formal_study": args.formal, "source_sha256": source_fingerprint(), "image_ids": args.image_ids,
+            "collector_interval_seconds": args.collector_interval, "baseline_seconds": args.baseline_seconds,
+            "observation_seconds": args.observation_seconds, "startup_timeout": args.startup_timeout,
+            "rca_modes": list(RCA_MODES)}
+    resuming = args.resume and args.output.exists()
+    completed = resume_records(args.output, plan) if resuming else set()
+    with args.output.open("a" if resuming else "x", encoding="utf-8") as results:
         def write(record: dict) -> None:
             print(json.dumps(record), file=results, flush=True)
+            os.fsync(results.fileno())
 
-        write({"type": "plan", "seed": args.seed, "planned_detection_runs": 80, "planned_rca_runs": 200,
-               "selected_scenarios": args.scenarios, "requested_repetitions": args.repetitions,
-               "source_sha256": source_fingerprint(),
-               "rca_modes": RCA_MODES,
-               "rca_status": "study pending: identical experiment inputs, live provider, and blind grading"})
+        if not resuming:
+            write(plan)
         for repetition, scenario, mode in trial_order(args.seed, args.repetitions):
-            if scenario not in args.scenarios:
+            if scenario not in args.scenarios or ("detection", repetition, scenario, mode) in completed:
                 continue
             print(f"{scenario} repetition {repetition} {mode}", file=sys.stderr, flush=True)
-            if scenario != "S1" and mode == "HYBRID_CORRELATION":
+            if not args.formal and scenario != "S1" and mode == "HYBRID_CORRELATION":
                 write({"type": "detection", "repetition": repetition, "scenario": scenario, "mode": mode,
                        "status": "blocked", "failure": ["Scenario has no verified hybrid configuration"]})
                 continue
-            write({"type": "detection", **run_trial(args, repetition, scenario, mode)})
+            write({"type": "detection", **run_trial(args, repetition, scenario, mode, write)})
+        if args.formal:
+            return
         rca_randomizer = random.Random(args.seed + 1)
         for repetition in range(1, args.repetitions + 1):
             for scenario in args.scenarios:
                 modes = list(RCA_MODES)
                 rca_randomizer.shuffle(modes)
                 for mode in modes:
+                    if ("rca", repetition, scenario, mode) in completed:
+                        continue
                     reason = (
                         "Comparative RCA inputs and grading workflow are pending" if mode == "RCA_BASELINE"
                         else "Live-provider comparative RCA and grading are pending"

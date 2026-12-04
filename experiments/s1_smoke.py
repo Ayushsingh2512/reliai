@@ -83,6 +83,79 @@ def report_progress(event: str, **fields: object) -> None:
     print("SMOKE_EVENT " + json.dumps({"event": event, **fields}), file=sys.stderr, flush=True)
 
 
+def study_incidents(get) -> list[dict]:
+    offset = 0
+    alerts = []
+    while True:
+        page = get(f"/incidents?limit=100&offset={offset}")
+        items = page["items"]
+        alerts.extend(item for item in items if (item["created_by_rule"] or "").startswith("study_"))
+        offset += len(items)
+        if not items or offset >= page["total"]:
+            return alerts
+
+
+def observed_fault_signal(signal: dict, expected: dict[str, set[str]]) -> bool:
+    metric, value = signal["metric_name"], signal.get("value")
+    if metric not in expected.get(signal["service"], set()) or type(value) not in (int, float):
+        return False
+    if metric == "service_health_up":
+        return value == 0
+    if metric == "db_connection_pool_available":
+        return 0 <= value <= 2
+    if metric.endswith("error_rate"):
+        return 0.05 < value <= 1
+    minimum = {"http_request_p99_ms": 500, "db_query_p99_ms": 1000, "process_resident_memory_bytes": 500_000_000}
+    return value > minimum.get(metric, float("inf"))
+
+
+def study_measurement(args, get, service, baseline_incidents, baseline_samples, injected_at, healthy_requests,
+                      fault_observations):
+    expected = {
+        "S1": {"order-service": {"http_error_rate", "service_health_up"}, "api-gateway": {"http_error_rate"}},
+        "S2": {"order-service": {"http_request_p99_ms"}, "api-gateway": {"http_request_p99_ms"}},
+        "S3": {"order-service": {"db_connection_pool_available", "http_error_rate"},
+               "api-gateway": {"http_error_rate"}},
+        "S4": {service: {"http_request_p99_ms", "db_query_p99_ms"}},
+        "S5": {"order-service": {"http_error_rate", "redis_operations_error_rate"},
+               "api-gateway": {"http_error_rate"}},
+        "S6": {"user-service": {"service_health_up"}, "api-gateway": {"http_error_rate"},
+               "order-service": {"http_error_rate"}},
+        "S7": {name: {"http_error_rate"} for name in ("user-service", "order-service", "api-gateway")},
+        "S8": {"order-service": {"process_resident_memory_bytes", "http_request_p99_ms"}},
+    }[args.scenario]
+    if args.scenario == "S7":
+        expected["order-service"].add("user_dependency_error_rate")
+    all_alerts = []
+    for incident in study_incidents(get):
+        if incident["id"] in baseline_incidents:
+            continue
+        detected = datetime.fromisoformat(incident["detected_at"])
+        if detected.tzinfo is None:
+            detected = detected.replace(tzinfo=UTC)
+        elapsed_ms = round((detected - injected_at).total_seconds() * 1000)
+        if not 0 <= elapsed_ms <= args.observation_seconds * 1000:
+            continue
+        signals = get(f"/incidents/{incident['id']}/signals")["metrics"]
+        events = get(f"/incidents/{incident['id']}/events")
+        attributable = any(observed_fault_signal(row, expected) for row in signals)
+        all_alerts.append({
+            **incident, "latency_ms": elapsed_ms, "attributable": attributable,
+            "signals": signals, "events": events,
+        })
+    first = min((alert["latency_ms"] for alert in all_alerts if alert["attributable"]), default=None)
+    return {
+        "scenario": args.scenario, "mode": args.mode, "service": service, "formal_study": True,
+        "healthy_requests": healthy_requests, "baseline_samples": baseline_samples,
+        "baseline_alert_ids": sorted(baseline_incidents), "expected_signals": {
+            name: sorted(metrics) for name, metrics in expected.items()
+        },
+        "observation_seconds": args.observation_seconds, "injected_at": injected_at.isoformat(),
+        "fault_observations": fault_observations,
+        "alerts": all_alerts, "detection_ms": first, "observed_detection_ms": first,
+    }
+
+
 def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> dict[str, object]:
     with httpx.Client(timeout=15) as client:
         api = args.api + "/api/v1"
@@ -135,6 +208,8 @@ def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> di
         }.get(args.scenario)
 
         def matching_incidents():
+            if args.formal:
+                return study_incidents(get)
             if rule:
                 return [item for item in get("/incidents?limit=100")["items"]
                         if item["created_by_rule"] == rule]
@@ -185,7 +260,7 @@ def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> di
                 raise RuntimeError("The order service did not record a healthy resident memory baseline")
         baseline_incidents = {incident["id"] for incident in get("/incidents?limit=100")["items"]} - before_all
         baseline_matches = {incident["id"] for incident in matching_incidents()} - before
-        if baseline_matches or (args.require_clean and baseline_incidents):
+        if not args.formal and (baseline_matches or (args.require_clean and baseline_incidents)):
             raise RuntimeError(f"The healthy baseline produced incidents: {sorted(baseline_incidents)}")
         before_all |= baseline_incidents
         report_progress("baseline_verified", scenario=args.scenario, service=service, healthy_requests=healthy_requests,
@@ -212,21 +287,41 @@ def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> di
                 })
                 injected_at = datetime.fromisoformat(fault["expires_at"]) - timedelta(seconds=fault["duration_seconds"])
             report_progress("fault_injected", scenario=args.scenario, service=service, injected_at=injected_at.isoformat())
-            deadline = monotonic() + args.observation_seconds
+            fault_age = max(0, (datetime.now(UTC) - injected_at).total_seconds())
+            deadline = monotonic() + max(0, args.observation_seconds - (fault_age if args.formal else 0))
+            fault_observations: dict[str, int] = {}
             while monotonic() < deadline:
                 try:
                     response = client.get(order, timeout=30) if user_unavailable else client.get(order)
                     checkout_status = client.get(user_checkout, timeout=30).status_code if user_unavailable else None
-                except httpx.RequestError:
+                except httpx.RequestError as exc:
+                    if args.formal:
+                        outcome = type(exc).__name__
+                        fault_observations[outcome] = fault_observations.get(outcome, 0) + 1
+                        sleep(2)
+                        continue
                     if not user_unavailable:
                         raise
+                    sleep(2)
+                    continue
+                if args.formal and monotonic() >= deadline:
+                    break
+                expected_status = 503 if pool or stopped_service or cascade else 500
+                if args.formal:
+                    if latency or db_latency or memory:
+                        observed_fault = response.is_success and response.elapsed.total_seconds() >= fault_latency_ms / 1000
+                    else:
+                        observed_fault = response.status_code == expected_status and (
+                            not user_unavailable or checkout_status == 503
+                        )
+                    outcome = "expected_fault" if observed_fault else f"unexpected_HTTP_{response.status_code}"
+                    fault_observations[outcome] = fault_observations.get(outcome, 0) + 1
                     sleep(2)
                     continue
                 if latency or db_latency or memory:
                     if not response.is_success or response.elapsed.total_seconds() < fault_latency_ms / 1000:
                         raise RuntimeError(f"The injected {service} request did not return a delayed success")
                 else:
-                    expected_status = 503 if pool or stopped_service or cascade else 500
                     if response.status_code != expected_status:
                         raise RuntimeError(f"The injected order request did not return HTTP {expected_status}")
                     if user_unavailable and checkout_status != 503:
@@ -432,6 +527,13 @@ def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> di
                         "cited_evidence": [item["id"] for item in analysis["evidence_used"]],
                     }
                 sleep(2)
+            if args.formal:
+                report_progress("fault_window_finished", scenario=args.scenario, service=service,
+                                fault_observations=fault_observations)
+                if not fault_observations.get("expected_fault"):
+                    raise RuntimeError(f"The workload did not confirm the injected fault: {fault_observations}")
+                return study_measurement(args, get, service, before_all, samples, injected_at, healthy_requests,
+                                         fault_observations)
             return {"scenario": args.scenario, "mode": args.mode, "healthy_requests": healthy_requests,
                     "observed_detection_ms": None, "observation_seconds": args.observation_seconds}
         finally:
@@ -478,6 +580,7 @@ def main() -> None:
     parser.add_argument("--baseline-seconds", type=positive_duration, default=60)
     parser.add_argument("--observation-seconds", type=positive_duration, default=100)
     parser.add_argument("--require-clean", action="store_true", help="Reject a trial with an open incident at startup")
+    parser.add_argument("--formal", action="store_true", help="Collect study alerts over the full observation window")
     args = parser.parse_args()
     if args.s4_service != "order" and (args.scenario != "S4" or not args.user):
         parser.error("The S4 user and joint branches require --scenario S4 and --user URL")
@@ -485,7 +588,7 @@ def main() -> None:
         parser.error("S7 requires --user URL")
     if args.scenario in ("S5", "S6") and not re.fullmatch(r"reliai-verify-[a-z0-9-]+", args.compose_project or ""):
         parser.error("S5 and S6 require --compose-project with an isolated reliai-verify-* project")
-    if args.scenario != "S1" and args.mode != "THRESHOLD_ONLY":
+    if not args.formal and args.scenario != "S1" and args.mode != "THRESHOLD_ONLY":
         parser.error(f"{args.scenario} currently supports THRESHOLD_ONLY")
     report = measure_both_s4(args) if args.s4_service == "both" else measure(args)
     print(json.dumps(report, indent=2))
