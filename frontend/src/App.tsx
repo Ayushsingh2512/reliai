@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { Activity, ArrowRight, BellRing, ChartNoAxesCombined, CircleAlert, Clock3, FlaskConical, GitFork, LayoutDashboard, List, LogOut, Plus, RefreshCw, Server, Sparkles, History, Waypoints } from 'lucide-react'
 import { RequestError, request } from './api'
 import Monitoring from './Monitoring'
+import { Button, Empty, EvidenceViewer, PageHeading, Panel, Pill, RcaPanel, Skeleton, Status, Wordmark } from './UI'
 import './App.css'
 
 type Incident = {
@@ -43,12 +45,29 @@ type LinkedSignals = {
   metrics: { id: string; service: string; metric_name: string; value: number | null; timestamp: string; p99_ms: number | null }[]
   logs: { id: string; service: string; message: string | null; timestamp: string }[]
 }
-type IncidentEvent = { id: string; actor: string; message: string; occurred_at: string }
+type IncidentEvent = { id: string; actor: string; message: string | null; occurred_at: string; event_type?: string }
 type Recommendation = { id: string; action: string; reason: string; risk: string; status: string; reviewed_at: string | null }
 
 const path = window.location.pathname
 const workbench = path === '/' || path === '/incidents' || path.startsWith('/incidents/')
 const requestedIncident = path.match(/^\/incidents\/([a-f0-9-]{36})$/)?.[1]
+
+const navigation = [
+  { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { label: 'Incidents', href: '/incidents', icon: BellRing },
+  { label: 'AI Analysis', href: '/ai-analysis', icon: Sparkles },
+  { label: 'Services', href: '/services', icon: Server },
+  { label: 'Metrics', href: '/metrics', icon: Activity },
+  { label: 'Logs', href: '/logs', icon: List },
+  { label: 'Dependencies', href: '/dependencies', icon: GitFork },
+  { label: 'Analytics', href: '/analytics', icon: ChartNoAxesCombined },
+  { label: 'Experiments', href: '/experiments', icon: FlaskConical },
+]
+
+function timeLabel(value: string) {
+  const timestamp = /Z$|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`
+  return new Date(timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
 
 async function fetchIncidents(token: string) {
   return (await request<{ items: Incident[] }>('/incidents?limit=100', token)).items
@@ -205,187 +224,171 @@ export default function App() {
     || selected?.created_by_rule === 'user_order_gateway_cascade'
     || selected?.created_by_rule === 'order_service_memory_pressure'
   const synthetic = selected?.created_by_rule === 'demo_s1_http_5xx'
-  return (
-    <>
-      <header className="topbar">
-        <strong className="brand">ReliAI</strong>
-        <span className="muted">Local investigation demo</span>
-        {token && <button disabled={!!busy} onClick={() => void run('Signing out', async () => {
-          await request<void>('/auth/logout', token, undefined, 'POST')
-          signOut()
-        })}>Sign out</button>}
+  const currentSection = navigation.find(({ href }) => path.startsWith(href))?.label ?? 'Incidents'
+  const incidentSummary = selected && investigation
+  const signOutButton = <Button variant="quiet" disabled={!!busy} onClick={() => void run('Signing out', async () => {
+    await request<void>('/auth/logout', token, undefined, 'POST')
+    signOut()
+  })}><LogOut size={16} aria-hidden="true" /> Sign out</Button>
+  const feedback = <>{error && <p className="notice notice-error" role="alert">{error}</p>}
+    {busy && <p className="notice notice-progress" role="status"><Activity size={15} aria-hidden="true" /> {busy}…</p>}</>
+
+  if (!token) return <main className="auth-layout">
+    <section className="auth-story" aria-label="About ReliAI">
+      <Wordmark />
+      <div className="auth-story-content">
+        <div className="auth-kicker"><Activity size={15} aria-hidden="true" /> Reliability observability</div>
+        <h1>From signal to<br /><span>root cause.</span></h1>
+        <p>Monitor service health, investigate incidents, and review diagnoses backed by linked evidence.</p>
+        <div className="signal-art" aria-hidden="true">
+          <svg viewBox="0 0 600 224" preserveAspectRatio="none">
+            <defs><linearGradient id="signal-fill" x2="0" y2="1">
+              <stop offset="0%" stopColor="#4f91ff" stopOpacity=".32" /><stop offset="100%" stopColor="#4f91ff" stopOpacity="0" />
+            </linearGradient></defs>
+            <path d="M0 153H112L142 130L177 151H230L261 80L286 151H341L362 137L396 151H452L480 106L502 151H600V224H0Z" fill="url(#signal-fill)" />
+            <path d="M0 153H112L142 130L177 151H230L261 80L286 151H341L362 137L396 151H452L480 106L502 151H600" fill="none" stroke="#609aff" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+            <circle cx="261" cy="80" r="6" fill="#73a9ff" /><circle cx="480" cy="106" r="4" fill="#5dd5ad" />
+          </svg>
+        </div>
+      </div>
+      <span className="auth-foot"><Waypoints size={16} aria-hidden="true" /> Service health · Incident response · Evidence</span>
+    </section>
+    <section className="auth-side" aria-labelledby="auth-title">
+      <div className="auth-form">
+        <div className="auth-lock"><Activity size={23} aria-hidden="true" /></div>
+        <h2 id="auth-title">{register ? 'Create a local account' : 'Sign in to ReliAI'}</h2>
+        <p>{register ? 'Create an account for this local workspace.' : 'Use your account to open the operations workspace.'}</p>
+        {feedback}
+        <form onSubmit={authenticate}>
+          <label>Email <input name="email" type="email" autoComplete="username" placeholder="you@example.com" required /></label>
+          <label>Password <input name="password" type="password" minLength={8} placeholder="Enter your password"
+            autoComplete={register ? 'new-password' : 'current-password'} required /></label>
+          <Button variant="primary" disabled={!!busy} type="submit">{register ? 'Create account' : 'Sign in'}<ArrowRight size={17} aria-hidden="true" /></Button>
+        </form>
+        <Button className="auth-switch" variant="quiet" disabled={!!busy} onClick={() => setRegister(!register)}>
+          {register ? 'Use an existing account' : 'Create a local account'}
+        </Button>
+      </div>
+    </section>
+  </main>
+
+  return <div className="app-shell">
+    <a className="skip-link" href="#main-content">Skip to content</a>
+    <aside className="sidebar">
+      <a className="sidebar-brand" href="/dashboard" aria-label="ReliAI dashboard"><Wordmark /></a>
+      <nav className="navigation" aria-label="ReliAI">
+        <span className="nav-group">Operations</span>
+        {navigation.map(({ href, label, icon: Icon }) => {
+          const active = href === '/incidents' ? workbench : path === href || path.startsWith(href + '/')
+          return <a key={href} href={href} aria-current={active ? 'page' : undefined}>
+            <Icon size={18} aria-hidden="true" /><span>{label}</span>
+          </a>
+        })}
+      </nav>
+      <div className="sidebar-footer">{signOutButton}</div>
+    </aside>
+    <div className="app-main">
+      <header className="workspace-bar"><span><span className="workspace-icon"><Waypoints size={17} aria-hidden="true" /></span> Operations workspace</span>
+        <Pill>Local demo</Pill>
       </header>
-      <main>
-        {token && <nav className="navigation" aria-label="ReliAI">
-          {Object.entries({ '/dashboard': 'Dashboard', '/incidents': 'Incidents', '/services': 'Services',
-            '/metrics': 'Metrics', '/logs': 'Logs', '/dependencies': 'Dependencies', '/ai-analysis': 'Diagnoses',
-            '/analytics': 'Analytics', '/experiments': 'Experiments' }).map(([url, label]) => (
-            <a key={url} href={url} aria-current={path.startsWith(url) || (url === '/incidents' && workbench) ? 'page' : undefined}>{label}</a>
-          ))}
-        </nav>}
-        {error && <p className="error" role="alert">{error}</p>}
-        {busy && <p className="progress" role="status">{busy}…</p>}
-        {!token ? (
-          <section className="login">
-            <h1>{register ? 'Create a local account' : 'Sign in to ReliAI'}</h1>
-            <form onSubmit={authenticate}>
-              <label>Email <input name="email" type="email" autoComplete="username" required /></label>
-              <label>Password <input name="password" type="password" minLength={8}
-                autoComplete={register ? 'new-password' : 'current-password'} required /></label>
-              <button className="primary" disabled={!!busy}>{register ? 'Create account' : 'Sign in'}</button>
-            </form>
-            <button className="link" disabled={!!busy} onClick={() => setRegister(!register)}>
-              {register ? 'Use an existing account' : 'Create a local account'}
-            </button>
-          </section>
-        ) : !workbench ? <Monitoring token={token} path={path} /> : (
+      <main id="main-content" className="main-content">
+        {feedback}
+        {!workbench ? <Monitoring token={token} path={path} /> : <>
+          <PageHeading section={currentSection} title={selected?.title ?? 'Incidents'}
+            description={selected?.description || 'Review detected incidents and inspect their linked signals.'}
+            action={selected && selected.status !== 'RESOLVED' ? (
+              <Button disabled={!!busy} onClick={() => void run('Resolving incident', async () => {
+                await request<Incident>(`/incidents/${selected.id}`, token, { status: 'RESOLVED' }, 'PATCH')
+                await openIncident(selected.id)
+              })}>Resolve incident</Button>
+            ) : undefined} />
+          {selected && <div className="incident-meta">
+            <Status state={selected.severity} /><Status state={selected.status} />
+            {automaticallyDetected && <Pill>Collected signals</Pill>}
+            {synthetic && <Pill tone="blue">Synthetic sample</Pill>}
+            <span><Clock3 size={14} aria-hidden="true" /> <time dateTime={selected.detected_at}>{timeLabel(selected.detected_at)}</time></span>
+          </div>}
           <div className="workspace">
-            <aside>
-              <h2>Investigations</h2>
-              <button disabled={!!busy} onClick={() => void run(
-                'Refreshing investigations', () => loadIncidents(token),
-              )}>Refresh list</button>
-              <button className="primary" disabled={!!busy} onClick={() => void run(
-                'Creating sample', async () => {
-                  const sample = await request<{ id: string }>('/demo/incidents', token, {})
-                  await openIncident(sample.id)
-                },
-              )}>Create S1 sample</button>
-              <ul className="incidents">
-                {incidents.map((incident) => (
-                  <li key={incident.id}>
-                    <button disabled={!!busy} aria-current={selected?.id === incident.id}
-                      onClick={() => void run('Loading incident', () => openIncident(incident.id))}>
-                      {incident.title}
-                      <small>{incident.status} · {incident.id.slice(0, 8)}</small>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </aside>
-            <article>
-              {selected && investigation ? (
-                <>
-                  <div className="metadata">
-                    <span className="severity">{selected.severity}</span>
-                    <span>{selected.status}</span>
-                    {automaticallyDetected && <span>Collected demo-service signals</span>}
-                    {synthetic && <span>Synthetic signals</span>}
-                  </div>
-                  <h1>{selected.title}</h1>
-                  <p>{selected.description}</p>
-                  <p className="muted">Recorded <time dateTime={selected.detected_at + 'Z'}>
-                    {new Date(selected.detected_at + 'Z').toLocaleString()}
-                  </time></p>
-                  {selected.status !== 'RESOLVED' && (
-                    <button disabled={!!busy} onClick={() => void run('Resolving incident', async () => {
-                      await request<Incident>(`/incidents/${selected.id}`, token, { status: 'RESOLVED' }, 'PATCH')
-                      await openIncident(selected.id)
-                    })}>Resolve incident</button>
-                  )}
-                  <section>
-                    <h2>Incident evidence</h2>
-                    {investigation.latest_poll_at && (
-                      <p className="muted">
-                        {investigation.linked_poll_count} linked polls · Latest{' '}
-                        <time dateTime={investigation.latest_poll_at + 'Z'}>
-                          {new Date(investigation.latest_poll_at + 'Z').toLocaleString()}
-                        </time>
-                      </p>
-                    )}
-                    <ul className="evidence">
-                      {investigation.evidence.map((item) => (
-                        <li key={item.id} id={`evidence-${item.id}`}>
-                          <strong>{item.kind}</strong>
-                          <small>{item.service} · {item.id.slice(0, 8)}</small>
-                          <p>{item.observation}</p>
-                        </li>
-                      ))}
-                    </ul>
-                    {investigation.evidence.length === 0 && <p className="muted">No linked evidence.</p>}
-                  </section>
-                  {(diagnosis || automaticallyDetected || synthetic) && <section>
-                    <h2>Root cause analysis</h2>
-                    {diagnosis ? (
-                      <>
-                        <p className="muted">{providerLabels[savedProvider]}</p>
-                        <h3>{diagnosis.root_cause_summary}</h3>
-                        <dl>
-                          <div><dt>Component</dt><dd>{diagnosis.affected_component}</dd></div>
-                          <div><dt>Failure type</dt><dd>{diagnosis.failure_type}</dd></div>
-                          <div><dt>{savedProvider === 'offline' ? 'Rule confidence' : 'Provider confidence'}</dt>
-                            <dd>{Math.round(diagnosis.adjusted_confidence * 100)}%</dd></div>
-                          <div><dt>Analysis duration</dt><dd>{diagnosis.analysis_duration_ms} ms</dd></div>
-                        </dl>
-                        <p>Cited evidence {diagnosis.evidence_used.map((item) => (
-                          <a key={item.id} href={`#evidence-${item.id}`}>{item.kind} {item.id.slice(0, 8)}</a>
-                        ))}</p>
-                        <h3>Suggested investigation</h3>
-                        <ol>{diagnosis.suggested_investigation.map((step) => <li key={step}>{step}</li>)}</ol>
-                      </>
-                    ) : (
-                      <>
-                        <label className="provider">Diagnosis mode
-                          <select value={provider} disabled={!!busy}
-                            onChange={(event) => setProvider(event.target.value as ProviderMode)}>
-                            {Object.entries(providerLabels).map(([mode, label]) => (
-                              <option key={mode} value={mode}>{label}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <button className="primary" disabled={!!busy} onClick={() => void run(
-                          'Running analysis', async () => {
-                            await request<Diagnosis>(`/demo/incidents/${selected.id}/analysis`, token, { mode: provider })
-                            await openIncident(selected.id)
-                          },
-                        )}>{provider === 'offline' ? 'Run baseline analysis' : `Run ${providerLabels[provider].toLowerCase()} analysis`}</button>
-                      </>
-                    )}
-                  </section>}
-                  {recommendations.length > 0 && <section>
-                    <h2>Remediation review</h2>
-                    <ul className="evidence">{recommendations.map((item) => <li key={item.id}>
-                      <strong>{item.action}</strong>
-                      <p>{item.reason}</p>
-                      <small>{item.risk} risk · {item.status}{item.reviewed_at && ` · ${new Date(item.reviewed_at).toLocaleString()}`}</small>
-                      {item.status === 'PENDING' && ['engineer', 'admin'].includes(role) && (
-                        <div className="provider">{(['approve', 'reject'] as const).map((decision) => (
-                          <button key={decision} disabled={!!busy} onClick={() => void run('Saving review', async () => {
-                            await request<Recommendation>(`/remediation/${item.id}/${decision}`, token, {})
-                            await openIncident(selected.id)
-                          })}>{decision === 'approve' ? 'Approve' : 'Reject'}</button>
-                        ))}</div>
-                      )}
-                    </li>)}</ul>
-                  </section>}
-                  <section>
-                    <h2>Timeline</h2>
-                    {events.length ? <ul className="evidence">{events.map((event) => <li key={event.id}>
-                      <strong>{event.message}</strong>
-                      <small>{event.actor} · {new Date(event.occurred_at).toLocaleString()}</small>
-                    </li>)}</ul> : <p className="muted">No recorded activity.</p>}
-                    <form onSubmit={(event) => {
-                      event.preventDefault()
-                      const form = event.currentTarget
-                      const comment = new FormData(form).get('comment')
-                      void run('Saving comment', async () => {
-                        await request<Incident>(`/incidents/${selected.id}`, token, { comment }, 'PATCH')
-                        form.reset()
+            <section className="panel incident-index" aria-labelledby="incident-index-title">
+              <div className="panel-heading"><h2 id="incident-index-title">Investigations</h2>
+                <Button variant="quiet" className="icon-button" aria-label="Refresh list" title="Refresh list" disabled={!!busy}
+                  onClick={() => void run('Refreshing investigations', () => loadIncidents(token))}><RefreshCw size={16} aria-hidden="true" /></Button>
+              </div>
+              <Button className="create-sample" disabled={!!busy} onClick={() => void run('Creating sample', async () => {
+                const sample = await request<{ id: string }>('/demo/incidents', token, {})
+                await openIncident(sample.id)
+              })}><Plus size={16} aria-hidden="true" /> Create S1 sample</Button>
+              {busy && !incidents.length ? <Skeleton label="Loading incidents" /> : <ul className="incidents">
+                {incidents.map((incident) => <li key={incident.id}>
+                  <button disabled={!!busy} aria-current={selected?.id === incident.id}
+                    onClick={() => void run('Loading incident', () => openIncident(incident.id))}>
+                    <strong>{incident.title}</strong><span><Status state={incident.status} /><code>{incident.id.slice(0, 8)}</code></span>
+                  </button>
+                </li>)}
+              </ul>}
+            </section>
+            {incidentSummary && selected && investigation ? <article className="investigation-grid">
+              <div className="investigation-main">
+                <EvidenceViewer items={investigation.evidence} linkedPolling={investigation.latest_poll_at && <>
+                  {investigation.linked_poll_count} linked polls · Latest {timeLabel(investigation.latest_poll_at)}
+                </>} />
+                {diagnosis ? <RcaPanel diagnosis={diagnosis} provider={providerLabels[savedProvider]} />
+                  : (automaticallyDetected || synthetic) && <Panel className="rca-panel">
+                    <div className="panel-heading"><div><h2>Root cause analysis</h2><p>Choose a mode to analyze the linked evidence.</p></div><Pill tone="amber">Pending</Pill></div>
+                    <div className="pending-controls">
+                      <label className="provider">Diagnosis mode
+                        <select value={provider} disabled={!!busy} onChange={(event) => setProvider(event.target.value as ProviderMode)}>
+                          {Object.entries(providerLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
+                        </select>
+                      </label>
+                      <Button variant="primary" disabled={!!busy} onClick={() => void run('Running analysis', async () => {
+                        await request<Diagnosis>(`/demo/incidents/${selected.id}/analysis`, token, { mode: provider })
                         await openIncident(selected.id)
-                      })
-                    }}>
-                      <label className="provider">Comment <input name="comment" required maxLength={2000} /></label>
-                      <button disabled={!!busy}>Add comment</button>
-                    </form>
-                  </section>
-                </>
-              ) : (
-                <><h1>Incident investigation</h1><p className="muted">Open a detected incident or create the S1 sample.</p></>
-              )}
-            </article>
+                      })}>{provider === 'offline' ? 'Run baseline analysis' : `Run ${providerLabels[provider].toLowerCase()} analysis`}</Button>
+                    </div>
+                  </Panel>}
+                {!!recommendations.length && <Panel>
+                  <div className="panel-heading"><h2>Remediation review</h2></div>
+                  <ul className="recommendations">{recommendations.map((item) => <li key={item.id}>
+                    <div className="recommendation-heading"><strong>{item.action}</strong><Status state={item.status} /></div>
+                    <p>{item.reason}</p>
+                    <small>{item.risk} risk{item.reviewed_at && ` · ${timeLabel(item.reviewed_at)}`}</small>
+                    {item.status === 'PENDING' && ['engineer', 'admin'].includes(role) && (
+                      <div className="provider">{(['approve', 'reject'] as const).map((decision) => (
+                        <Button key={decision} disabled={!!busy} onClick={() => void run('Saving review', async () => {
+                          await request<Recommendation>(`/remediation/${item.id}/${decision}`, token, {})
+                          await openIncident(selected.id)
+                        })}>{decision === 'approve' ? 'Approve' : 'Reject'}</Button>
+                      ))}</div>)}
+                  </li>)}</ul>
+                </Panel>}
+              </div>
+              <Panel className="timeline-panel">
+                <div className="panel-heading"><div><h2>Incident timeline</h2><p>{events.length} {events.length === 1 ? 'recorded event' : 'recorded events'}</p></div><History size={19} aria-hidden="true" /></div>
+                {events.length ? <ol className="timeline">{events.map((event) => <li key={event.id}>
+                  <time dateTime={event.occurred_at}>{timeLabel(event.occurred_at)}</time>
+                  <strong>{event.message || event.event_type?.replace(/_/g, ' ') || 'Incident activity'}</strong>
+                  <small>{event.actor}</small>
+                </li>)}</ol> : <Empty icon={History}>No recorded activity.</Empty>}
+                <form className="comment-form" onSubmit={(event) => {
+                  event.preventDefault()
+                  const form = event.currentTarget
+                  const comment = new FormData(form).get('comment')
+                  void run('Saving comment', async () => {
+                    await request<Incident>(`/incidents/${selected.id}`, token, { comment }, 'PATCH')
+                    form.reset()
+                    await openIncident(selected.id)
+                  })
+                }}>
+                  <label>Comment <input name="comment" placeholder="Add an investigation note" required maxLength={2000} /></label>
+                  <Button disabled={!!busy} type="submit">Add comment</Button>
+                </form>
+              </Panel>
+            </article> : <Panel className="incident-empty">{busy ? <Skeleton label="Loading investigation" /> :
+              <Empty icon={CircleAlert}><h2>Incident investigation</h2><p>Select an incident to review its evidence and timeline.</p></Empty>}</Panel>}
           </div>
-        )}
+        </>}
       </main>
-    </>
-  )
+    </div>
+  </div>
 }

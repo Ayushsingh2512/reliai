@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -15,5 +16,5 @@ export default defineConfig(({ mode }) => {
     },
   }
   const proxy = { '/api': apiProxy }
-  return { plugins: [react()], server: { proxy }, preview: { proxy } }
+  return { plugins: [react(), tailwindcss()], server: { proxy }, preview: { proxy } }
 })
