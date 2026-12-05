@@ -15,9 +15,19 @@ single-condition runs, retries, and automated or manual resumes.
 
 The original verification stack is `reliai-verify-20261203234439`. The failed
 formal attempt used `reliai-verify-eval-s1-1-0e0974a89f`. Its Docker logs remain
-with its containers. Its databases and volumes stay on the original laptop.
+with its stopped containers. The stop command finished successfully and no
+containers in that project remained running. The original laptop retains
+the `reliai-verify-eval-s1-1-0e0974a89f_postgres_data` and
+`reliai-verify-eval-s1-1-0e0974a89f_redis_data` volumes.
 The next formal trial needs a fresh Compose project and a fresh result file.
 The failed attempt predates source changes that affect the manifest fingerprint.
+
+To inspect the retained trial logs on the original laptop, run this read-only
+command from the workspace root.
+
+```powershell
+docker --context desktop-linux compose --env-file .env.example -f docker-compose.yml -f docker-compose.verify.yml -p reliai-verify-eval-s1-1-0e0974a89f logs --no-color
+```
 
 ## Copy the workspace
 
