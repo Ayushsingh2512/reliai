@@ -107,6 +107,7 @@ async def persist_threshold_alerts(
             ),
             IncidentEvent(
                 incident_id=incident.id, event_type="DETECTED", actor="system",
+                message="Incident detected by automated collector",
                 occurred_at=current.timestamp.replace(tzinfo=UTC),
                 event_metadata={"service": service.name, "metric": violation.metric, "value": violation.value},
             ),
@@ -218,5 +219,6 @@ async def correlate_study_alerts(
             ))
         db.add(IncidentEvent(
             incident_id=incident.id, event_type="DETECTED", actor="system", occurred_at=at.replace(tzinfo=UTC),
+            message=incident.title,
             event_metadata={"services": names, "critical_dependency": critical, "contributing_signals": evidence},
         ))
