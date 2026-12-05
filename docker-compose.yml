@@ -93,6 +93,7 @@ services:
       - COLLECTOR_INTERVAL_SECONDS=10
       - SLOW_REQUEST_THRESHOLD_MS=500
       - SNAPSHOT_RETENTION_HOURS=24
+      - PYTHONPATH=/app
     depends_on:
       postgres:
         condition: service_healthy

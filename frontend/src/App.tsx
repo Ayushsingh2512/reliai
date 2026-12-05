@@ -1,11 +1,10 @@
-
-
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Activity, ArrowRight, BellRing, ChartNoAxesCombined, CircleAlert, Clock3, FlaskConical, GitFork, LayoutDashboard, List, LogOut, Plus, RefreshCw, Server, Sparkles, History, Waypoints } from 'lucide-react'
 import { RequestError, request } from './api'
 import Monitoring from './Monitoring'
 import { Button, Empty, EvidenceViewer, PageHeading, Panel, Pill, RcaPanel, Skeleton, Status, Wordmark } from './UI'
+import type { EvidenceItem as Evidence, RcaData } from './UI'
 import './App.css'
 
 type Incident = {
@@ -17,17 +16,9 @@ type Incident = {
   detected_at: string
   created_by_rule: string | null
 }
-type Evidence = { id: string; kind: string; service: string; observation: string }
-type Diagnosis = {
+type Diagnosis = RcaData & {
   rca_mode: string
   is_mock: boolean
-  root_cause_summary: string
-  affected_component: string
-  failure_type: string
-  adjusted_confidence: number
-  analysis_duration_ms: number
-  evidence_used: Evidence[]
-  suggested_investigation: string[]
 }
 const providerLabels = {
   offline: 'Offline baseline',
@@ -224,8 +215,6 @@ export default function App() {
     || selected?.created_by_rule === 'user_order_gateway_cascade'
     || selected?.created_by_rule === 'order_service_memory_pressure'
   const synthetic = selected?.created_by_rule === 'demo_s1_http_5xx'
-  const currentSection = navigation.find(({ href }) => path.startsWith(href))?.label ?? 'Incidents'
-  const incidentSummary = selected && investigation
   const signOutButton = <Button variant="quiet" disabled={!!busy} onClick={() => void run('Signing out', async () => {
     await request<void>('/auth/logout', token, undefined, 'POST')
     signOut()
@@ -294,7 +283,7 @@ export default function App() {
       <main id="main-content" className="main-content">
         {feedback}
         {!workbench ? <Monitoring token={token} path={path} /> : <>
-          <PageHeading section={currentSection} title={selected?.title ?? 'Incidents'}
+          <PageHeading section="Incidents" title={selected?.title ?? 'Incidents'}
             description={selected?.description || 'Review detected incidents and inspect their linked signals.'}
             action={selected && selected.status !== 'RESOLVED' ? (
               <Button disabled={!!busy} onClick={() => void run('Resolving incident', async () => {
@@ -327,7 +316,7 @@ export default function App() {
                 </li>)}
               </ul>}
             </section>
-            {incidentSummary && selected && investigation ? <article className="investigation-grid">
+            {selected && investigation ? <article className="investigation-grid">
               <div className="investigation-main">
                 <EvidenceViewer items={investigation.evidence} linkedPolling={investigation.latest_poll_at && <>
                   {investigation.linked_poll_count} linked polls · Latest {timeLabel(investigation.latest_poll_at)}

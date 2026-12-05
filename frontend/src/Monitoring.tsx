@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Controls, MarkerType, Position, ReactFlow } from '@xyflow/react'
 import type { Edge as FlowEdge, Node } from '@xyflow/react'
+import { Activity, ArrowUpRight, BellRing, Clock3, Database, Flame, FlaskConical, GitFork, HardDrive, Server, ShieldCheck, Timer, Unplug, Zap } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import '@xyflow/react/dist/style.css'
 import { request } from './api'
+import { Empty, EvidenceViewer, PageHeading, Panel, Pill, RcaPanel, Skeleton, Status } from './UI'
+import type { RcaData } from './UI'
 
 type Service = {
   id: string
@@ -26,6 +31,7 @@ type Metric = {
 }
 type Log = { id: string; timestamp: string; level: string | null; message: string | null; source: string }
 type Incident = { id: string; title: string; severity: string; status: string; resolved_at: string | null }
+type IncidentPage = { items: Incident[]; total: number }
 type DailyCount = { day: string; count: number }
 type ServiceDay = DailyCount & { service_id: string; high_or_critical: number }
 type Resolution = { service_id: string; service: string; resolved_incidents: number; mean_seconds: number }
@@ -56,7 +62,7 @@ function targetStatus(service: Service, targets: Target[]) {
 }
 
 function Health({ service, targets }: { service: Service; targets: Target[] }) {
-  return <span>{targetStatus(service, targets)}</span>
+  return <Status state={targetStatus(service, targets)} />
 }
 
 function DependencyGraph({ services, edges, targets }: { services: Service[]; edges: Edge[]; targets: Target[] }) {
@@ -186,6 +192,116 @@ type ExperimentResult = {
   formal_study: boolean; detection_ms: number | null
 }
 
+function Stat({ label, value, note, icon: Icon, tone = '', loading }: {
+  label: string; value: string | number; note: string; icon: LucideIcon; tone?: string; loading?: boolean
+}) {
+  return <Panel className="kpi">
+    <div className="kpi-title"><span>{label}</span><span className={`kpi-icon ${tone}`}><Icon size={19} aria-hidden="true" /></span></div>
+    {loading ? <Skeleton label={`Loading ${label.toLowerCase()}`} /> : <p className="kpi-value">{value}</p>}
+    <small>{note}</small>
+  </Panel>
+}
+
+const asTime = (value: string) => Date.parse(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`)
+const chartTick = (time: number) => new Date(time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+const formatRate = (value: number) => `${value.toFixed(value === 0 ? 0 : 1)}%`
+
+function ErrorRate({ token, services, loading }: { token: string; services: Service[]; loading: boolean }) {
+  const [selection, setSelection] = useState('')
+  const candidates = services.filter((service) => service.prometheus_job)
+  const selected = candidates.find((service) => service.id === selection)
+    ?? candidates.find((service) => service.name === 'order-service') ?? candidates[0]
+  const metrics = useResource<{ items: Metric[] }>(selected ? `/services/${selected.id}/metrics?limit=500` : null, token)
+  const points = (metrics?.data?.items ?? []).map((row) => ({
+    time: asTime(row.collected_at),
+    rate: row.collection_status === 'ok' && row.request_count && row.error_rate != null
+      ? row.error_rate * 100 : null,
+  })).filter((point) => Number.isFinite(point.time)).sort((a, b) => a.time - b.time)
+  const measured = points.filter((point) => point.rate !== null)
+  const last = measured[measured.length - 1]
+  const first = measured[0]
+  // Trim leading and trailing empty polls so actual traffic remains readable.
+  const visible = first && last ? points.filter((point) => point.time >= first.time && point.time <= last.time) : []
+  return <Panel>
+    <div className="panel-heading"><div><h2>Request error rate</h2><p>HTTP 5xx across recorded traffic windows</p></div>
+      {candidates.length > 0 && <label className="chart-head-controls"><span className="sr-only">Chart service</span>
+        <select value={selected?.id ?? ''} onChange={(event) => setSelection(event.target.value)}>
+          {candidates.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}
+        </select>
+      </label>}
+    </div>
+    {metrics?.error ? <div className="chart-empty empty" role="alert">{metrics.error}</div>
+      : loading || (selected && !metrics) ? <Skeleton label="Loading request error rate" />
+      : !last || last.rate == null ? <div className="chart-empty"><Empty icon={Activity}>No request error measurements in the latest collected windows.</Empty></div>
+      : <>
+        <div className="chart-subtitle"><strong>{formatRate(last.rate)} latest</strong><span>{measured.length} measured {measured.length === 1 ? 'window' : 'windows'}</span>
+          <span>{dateLabel(new Date(last.time).toISOString())}</span></div>
+        <div className="chart-wrap" role="img" aria-label={`${selected?.name} request error rate, latest measurement ${formatRate(last.rate)}`}>
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={visible} margin={{ top: 12, right: 19, bottom: 7, left: 2 }}>
+              <defs><linearGradient id="request-error-fill" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0%" stopColor="#609bff" stopOpacity={.42} /><stop offset="100%" stopColor="#609bff" stopOpacity={.03} />
+              </linearGradient></defs>
+              <CartesianGrid vertical={false} stroke="#2a3b56" strokeDasharray="4 4" />
+              <XAxis type="number" scale="time" dataKey="time" domain={['dataMin', 'dataMax']} tickFormatter={chartTick} tick={{ fill: '#a2b7d2', fontSize: 11 }} tickLine={false} axisLine={false} minTickGap={30} />
+              <YAxis width={46} domain={[0, 'auto']} tickFormatter={(value) => `${value}%`} tick={{ fill: '#a2b7d2', fontSize: 11 }} tickLine={false} axisLine={false} />
+              <Tooltip labelFormatter={(value) => dateLabel(new Date(Number(value)).toISOString())}
+                formatter={(value) => [formatRate(Number(value)), 'HTTP 5xx']}
+                contentStyle={{ background: '#132138', border: '1px solid #41618e', borderRadius: 8, color: '#e6eefb' }} />
+              <Area type="linear" dataKey="rate" stroke="#7dafff" strokeWidth={2} fill="url(#request-error-fill)"
+                connectNulls={false} isAnimationActive={false} dot={measured.length === 1} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      </>}
+  </Panel>
+}
+
+function Dashboard({ token, services, loadingServices, health, incidents }: {
+  token: string; services: Service[]; loadingServices: boolean;
+  health?: { data?: Target[]; error?: string }; incidents?: { data?: IncidentPage; error?: string }
+}) {
+  const open = useResource<IncidentPage>('/incidents?limit=1&status=OPEN', token)
+  const investigating = useResource<IncidentPage>('/incidents?limit=1&status=INVESTIGATING', token)
+  const analysed = useResource<IncidentPage>('/incidents?limit=1&status=ANALYSED', token)
+  const activeTotals = [open, investigating, analysed]
+  const active = activeTotals.every((item) => item?.data) ? activeTotals.reduce((sum, item) => sum + (item?.data?.total ?? 0), 0) : null
+  const targets = health?.data ?? []
+  const up = targets.filter((target) => target.up).length
+  return <>
+    <PageHeading section="Dashboard" title="Operations overview" description="Track service health and inspect recent incident activity." />
+    <div className="kpi-grid">
+      <Stat label="Total incidents" value={incidents?.data?.total ?? '—'} note={incidents?.error ? 'Count unavailable' : 'All recorded incidents'} icon={BellRing} loading={!incidents} />
+      <Stat label="Active incidents" value={active ?? '—'} note={activeTotals.some((item) => item?.error) ? 'Count unavailable' : 'Open, investigating or analysed'} icon={Flame} tone="rose" loading={activeTotals.some((item) => !item)} />
+      <Stat label="MTTD" value="—" note="Fault start times unavailable" icon={Timer} tone="neutral" />
+      <Stat label="System health" value={targets.length ? `${up} / ${targets.length}` : '—'} note={targets.length ? 'Prometheus targets up' : 'Scrape health unavailable'} icon={ShieldCheck} tone="green" loading={!health} />
+    </div>
+    <div className="dashboard-grid">
+      <ErrorRate services={services} token={token} loading={loadingServices} />
+      <Panel>
+        <div className="panel-heading"><div><h2>Service health</h2><p>Latest Prometheus scrape status</p></div><Server size={18} aria-hidden="true" /></div>
+        {health?.error ? <p role="alert">{health.error}</p> : !health ? <Skeleton label="Loading service health" />
+          : targets.length ? <ul className="target-list">{targets.map((target, index) => <li key={`${target.job}/${index}`}>
+            <span className="target-name"><Server size={15} aria-hidden="true" />{target.job}</span><Status state={target.up ? 'Up' : 'Down'} />
+          </li>)}</ul> : <Empty icon={Server}>No scrape targets have reported health.</Empty>}
+        <a className="inline-link" href="/services">View services <ArrowUpRight size={14} aria-hidden="true" /></a>
+      </Panel>
+    </div>
+    <Panel className="recent-panel">
+      <div className="panel-heading"><div><h2>Recent incidents</h2><p>Latest recorded activity</p></div>
+        <a className="inline-link" href="/incidents">View investigations <ArrowUpRight size={14} aria-hidden="true" /></a></div>
+      {incidents?.error ? <p role="alert">{incidents.error}</p> : !incidents ? <Skeleton label="Loading recent incidents" />
+        : incidents.data?.items.length ? <div className="table-scroll" tabIndex={0}><table>
+          <thead><tr><th>Incident</th><th>Severity</th><th>Status</th></tr></thead>
+          <tbody>{incidents.data.items.map((incident) => <tr key={incident.id}>
+            <td><a href={`/incidents/${incident.id}`}>{incident.title}</a></td>
+            <td><Status state={incident.severity} /></td><td><Status state={incident.status} /></td>
+          </tr>)}</tbody>
+        </table></div> : <Empty icon={BellRing}>No incidents have been recorded.</Empty>}
+    </Panel>
+  </>
+}
+
 function Analytics({ token, services }: { token: string; services: Service[] }) {
   const [days, setDays] = useState('7')
   const frequency = useResource<DailyCount[]>(`/analytics/incidents?days=${days}`, token)
@@ -244,37 +360,92 @@ function Analytics({ token, services }: { token: string; services: Service[] }) 
   </>
 }
 
+const scenarios = [
+  { id: 'S1', title: 'HTTP 500 spike', description: 'Order-service returns 5xx responses during checkout.', icon: Flame },
+  { id: 'S2', title: 'High request latency', description: 'Order-service introduces processing delay on requests.', icon: Clock3 },
+  { id: 'S3', title: 'Database pool exhaustion', description: 'Order-service runs out of available PostgreSQL connections.', icon: Database },
+  { id: 'S4', title: 'Slow database queries', description: 'PostgreSQL query latency affects order and user requests.', icon: Timer },
+  { id: 'S5', title: 'Redis outage', description: 'The order-service cache dependency becomes unavailable.', icon: Zap },
+  { id: 'S6', title: 'User-service outage', description: 'User-service stops responding to gateway and checkout requests.', icon: Unplug },
+  { id: 'S7', title: 'Cascading failure', description: 'User-service errors propagate to order-service and the gateway.', icon: GitFork },
+  { id: 'S8', title: 'Memory pressure', description: 'Order-service resident memory rises while requests slow down.', icon: HardDrive },
+]
+
 function Experiments({ token }: { token: string }) {
   const response = useResource<ExperimentResult[]>('/experiments', token)
-  if (response?.error) return <p role="alert">{response.error}</p>
-  if (!response?.data) return <p>Loading experiment trials…</p>
-  if (!response.data.length) return <p className="muted">No experiment trials have been recorded.</p>
-  return <table><thead><tr><th>Scenario</th><th>Detection mode</th><th>Run</th><th>Protocol</th>
-    <th>Outcome</th><th>Detection time</th></tr></thead><tbody>
-    {response.data.map((row, index) => <tr key={`${row.file}/${row.scenario}/${row.mode}/${row.repetition}/${index}`}>
-      <td>{row.scenario}</td><td>{row.mode}</td><td>{row.repetition}</td>
-      <td>{row.formal_study ? 'Formal study' : 'Pilot'}</td>
-      <td>{row.status.replace(/_/g, ' ')}</td>
-      <td>{row.detection_ms === null ? '—' : `${row.detection_ms} ms`}</td>
-    </tr>)}
-  </tbody></table>
+  const results = response?.data ?? []
+  return <>
+    <Panel className="experiment-summary">
+      <FlaskConical size={20} aria-hidden="true" /><strong>8 scenarios</strong>
+      {response?.data && <Pill tone="blue">{results.length} saved {results.length === 1 ? 'result' : 'results'}</Pill>}
+      <p>Read-only view of scenario definitions and saved study records.</p>
+    </Panel>
+    {response?.error && <p className="notice notice-error" role="alert">Saved results unavailable. {response.error}</p>}
+    <div className="scenario-grid">
+      {scenarios.map(({ id, title, description, icon: Icon }) => {
+        const saved = results.filter((row) => row.scenario === id)
+        return <Panel className="scenario-card" key={id}>
+          <div className="scenario-top"><span className="scenario-icon"><Icon size={19} aria-hidden="true" /></span><span className="scenario-id">{id}</span></div>
+          <div><h2>{title}</h2><p>{description}</p></div>
+          <div className="scenario-result">
+            {!response ? <Skeleton label={`Loading ${id} results`} /> : response.error ? <Pill>Results unavailable</Pill>
+              : saved.length ? saved.slice(-3).map((row, index) => <div key={`${row.file}/${row.mode}/${row.repetition}/${index}`}>
+                <Status state={row.status} /><span className="result-detail">{row.formal_study ? 'Formal' : 'Pilot'} · {row.mode === 'THRESHOLD_ONLY' ? 'Threshold' : row.mode === 'HYBRID_CORRELATION' ? 'Hybrid' : row.mode}</span>
+                {row.detection_ms != null && <code>{(row.detection_ms / 1000).toFixed(2)} s</code>}
+              </div>) : <Pill>No saved runs</Pill>}
+          </div>
+        </Panel>
+      })}
+    </div>
+    {results.length > 0 && <Panel className="experiment-archive">
+      <details><summary>All saved results</summary><div className="table-scroll">
+        <table><thead><tr><th>Scenario</th><th>Detection mode</th><th>Run</th><th>Protocol</th><th>Outcome</th><th>Detection time</th></tr></thead>
+          <tbody>{results.map((row, index) => (
+            <tr key={`${row.file}/${row.scenario}/${row.mode}/${row.repetition}/${index}`}>
+              <td>{row.scenario}</td><td>{row.mode}</td><td>{row.repetition}</td>
+              <td>{row.formal_study ? 'Formal study' : 'Pilot'}</td><td><Status state={row.status} /></td>
+              <td>{row.detection_ms == null ? '—' : `${row.detection_ms} ms`}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div></details>
+    </Panel>}
+  </>
+}
+
+function providerLabel(row: SavedAnalysis) {
+  return row.is_mock ? 'Mock provider' : row.rca_mode === 'RCA_AI' ? 'Live provider'
+    : row.rca_mode === 'RCA_BASELINE' ? 'Offline baseline' : row.rca_mode || 'Unknown provider'
 }
 
 function Analyses({ token }: { token: string }) {
-  const response = useResource<SavedAnalysis[]>('/analysis', token)
-  if (response?.error) return <p role="alert">{response.error}</p>
-  if (!response) return <p>Loading diagnoses…</p>
-  if (!response.data?.length) return <p className="muted">No saved diagnoses.</p>
-  return <table><thead><tr><th>Incident</th><th>Mode</th><th>Confidence</th><th>Duration</th><th>Saved</th></tr></thead>
-    <tbody>{response.data.map((row) => <tr key={row.incident_id}>
-      <td><a href={`/incidents/${row.incident_id}`}>{row.title}</a></td>
-      <td>{row.is_mock ? 'Mock provider' : row.rca_mode === 'RCA_AI' ? 'Live provider'
-        : row.rca_mode === 'RCA_BASELINE' ? 'Offline baseline' : row.rca_mode || 'Unknown'}</td>
-      <td>{row.adjusted_confidence === null ? '—' : `${Math.round(row.adjusted_confidence * 100)}%`}</td>
-      <td>{row.analysis_duration_ms === null ? '—' : `${row.analysis_duration_ms} ms`}</td>
-      <td>{dateLabel(row.saved_at)}</td>
-    </tr>)}</tbody>
-  </table>
+  const list = useResource<SavedAnalysis[]>('/analysis', token)
+  const [selection, setSelection] = useState('')
+  const rows = list?.data ?? []
+  const selected = rows.find((row) => row.incident_id === selection) ?? rows[0]
+  const detail = useResource<RcaData>(selected ? `/analysis/${selected.incident_id}` : null, token)
+  if (list?.error) return <p className="notice notice-error" role="alert">{list.error}</p>
+  if (!list) return <Panel><Skeleton label="Loading saved diagnoses" /></Panel>
+  if (!selected) return <Panel><Empty>No saved diagnoses.</Empty></Panel>
+  return <div className="analysis-layout">
+    <Panel>
+      <div className="panel-heading"><div><h2>Saved diagnoses</h2><p>Most recent saved results</p></div><Pill>{rows.length} loaded</Pill></div>
+      <ul className="analysis-list">{rows.map((row) => <li key={row.incident_id}>
+        <button aria-current={selected.incident_id === row.incident_id} onClick={() => setSelection(row.incident_id)}>
+          <strong>{row.title}</strong>
+          <small>{providerLabel(row)} · {dateLabel(row.saved_at)}</small>
+        </button>
+      </li>)}</ul>
+    </Panel>
+    <div className="analysis-detail">
+      <Panel><div className="panel-heading" style={{ marginBottom: 0 }}><div><h2>{selected.title}</h2>
+        <p>Saved {dateLabel(selected.saved_at)}</p></div><Pill>{providerLabel(selected)}</Pill></div></Panel>
+      {detail?.error ? <p className="notice notice-error" role="alert">{detail.error}</p> : detail?.data ? <>
+        <RcaPanel diagnosis={detail.data} provider={providerLabel(selected)} incident={selected.incident_id} />
+        <EvidenceViewer items={detail.data.evidence_used} />
+      </> : <Panel><Skeleton label="Loading saved diagnosis" /></Panel>}
+    </div>
+  </div>
 }
 
 export default function Monitoring({ token, path }: { token: string; path: string }) {
@@ -285,17 +456,21 @@ export default function Monitoring({ token, path }: { token: string; path: strin
   const health = useResource<Target[]>(['dashboard', 'services', 'dependencies'].includes(view) ? '/metrics/summary' : null, token)
   const incidentPath = view === 'dashboard' ? '/incidents?limit=20'
     : view === 'services' && serviceId ? `/services/${encodeURIComponent(serviceId)}/incidents?limit=20` : null
-  const incidents = useResource<{ items: Incident[] }>(incidentPath, token)
+  const incidents = useResource<IncidentPage>(incidentPath, token)
   const topology = useResource<{ nodes: Service[]; edges: Edge[] }>(view === 'dependencies' ? '/dependencies' : null, token)
   const selected = services?.data?.find((item) => item.id === (serviceId || selection))
     || (!serviceId ? services?.data?.find((item) => item.name === 'order-service') || services?.data?.[0] : undefined)
   const targets = health?.data || []
-  const title = ({ dashboard: 'Dashboard', services: 'Services', metrics: 'Metrics', logs: 'Logs',
-    dependencies: 'Dependencies', analytics: 'Analytics', 'ai-analysis': 'Saved diagnoses',
+  const title = ({ services: 'Services', metrics: 'Metrics', logs: 'Logs',
+    dependencies: 'Dependencies', analytics: 'Analytics', 'ai-analysis': 'AI Analysis',
     experiments: 'Experiments' } as Record<string, string>)[view]
+  if (view === 'dashboard') return <Dashboard token={token} services={services?.data ?? []}
+    loadingServices={!services} health={health} incidents={incidents} />
   return <article className="monitoring">
-    <h1>{serviceId && selected ? selected.display_name || selected.name : title}</h1>
-    {services?.error ? <p role="alert">{services.error}</p> : !services ? <p>Loading services…</p>
+    <PageHeading section={title} title={serviceId && selected ? selected.display_name || selected.name : title}
+      description={view === 'experiments' ? 'Review the failure scenarios and their available results.'
+        : view === 'ai-analysis' ? 'Review saved root causes, confidence, and the evidence behind each diagnosis.' : undefined} />
+    {services?.error ? <p role="alert">{services.error}</p> : !services ? <Skeleton label="Loading services" />
       : (view === 'metrics' || view === 'logs') && (
         <div className="provider">
           <label htmlFor="monitor-service">Service</label>
@@ -305,14 +480,7 @@ export default function Monitoring({ token, path }: { token: string; path: strin
         </div>
       )}
     {health?.error && <p role="alert">{health.error}</p>}
-    {view === 'dashboard' && <>
-      <dl><div><dt>Service scrape targets up</dt><dd>{targets.filter((target) => target.up).length} / {targets.length}</dd></div></dl>
-      <h2>Recent incidents</h2>
-      {incidents?.error ? <p role="alert">{incidents.error}</p> : !incidents ? <p>Loading incidents…</p>
-        : <IncidentHistory rows={incidents.data?.items ?? []} />}
-      <h2>Service status</h2>
-    </>}
-    {(view === 'dashboard' || view === 'services' && !serviceId) && services?.data && <ServiceTable services={services.data} targets={targets} />}
+    {view === 'services' && !serviceId && services?.data && <Panel className="monitoring-block"><ServiceTable services={services.data} targets={targets} /></Panel>}
     {view === 'services' && serviceId && !selected && services?.data && <p>Service unavailable.</p>}
     {view === 'services' && serviceId && selected && <><ServiceTable services={[selected]} targets={targets} />
       <Metrics token={token} service={selected} /><Logs token={token} service={selected} />

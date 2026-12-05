@@ -221,6 +221,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261204)
     parser.add_argument("--repetitions", type=int, choices=range(1, 6), default=5)
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=SCENARIOS)
+    parser.add_argument("--modes", nargs="+", choices=DETECTION_MODES, default=DETECTION_MODES)
     parser.add_argument("--collector-interval", type=int, default=10)
     parser.add_argument("--baseline-seconds", type=int, default=110)
     parser.add_argument("--observation-seconds", type=int, default=600)
@@ -240,7 +241,7 @@ def main() -> None:
             "formal_study": args.formal, "source_sha256": source_fingerprint(), "image_ids": args.image_ids,
             "collector_interval_seconds": args.collector_interval, "baseline_seconds": args.baseline_seconds,
             "observation_seconds": args.observation_seconds, "startup_timeout": args.startup_timeout,
-            "rca_modes": list(RCA_MODES)}
+            "rca_modes": list(RCA_MODES), "detection_modes": list(args.modes)}
     resuming = args.resume and args.output.exists()
     completed = resume_records(args.output, plan) if resuming else set()
     with args.output.open("a" if resuming else "x", encoding="utf-8") as results:
@@ -251,7 +252,7 @@ def main() -> None:
         if not resuming:
             write(plan)
         for repetition, scenario, mode in trial_order(args.seed, args.repetitions):
-            if scenario not in args.scenarios or ("detection", repetition, scenario, mode) in completed:
+            if scenario not in args.scenarios or mode not in args.modes or ("detection", repetition, scenario, mode) in completed:
                 continue
             print(f"{scenario} repetition {repetition} {mode}", file=sys.stderr, flush=True)
             if not args.formal and scenario != "S1" and mode == "HYBRID_CORRELATION":
