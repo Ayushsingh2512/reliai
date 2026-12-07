@@ -18,6 +18,17 @@ services:
     ports: !reset []
   backend:
     init: true
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      api-gateway:
+        condition: service_healthy
     env_file:
       - ${RELIAI_VERIFY_ENV_FILE:-.env.example}
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_API_PORT:-18001}:8000"]
@@ -92,14 +103,28 @@ services:
       start_period: 90s
   api-gateway:
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_GATEWAY_PORT:-18080}:8000"]
-    depends_on:
+    depends_on: !override
       order-service:
         condition: service_healthy
+      user-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
     environment:
       INGEST_API_KEY: reliai-local-trace-verification
       GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS: "12"
   user-service:
     ports: !reset []
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
     environment:
       INGEST_API_KEY: reliai-local-trace-verification
       CHAOS_TOKEN: reliai-local-verification
@@ -108,10 +133,10 @@ services:
     mem_limit: 768m
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5).close()"]
-      interval: 10s
-      timeout: 8s
-      retries: 10
-      start_period: 90s
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
     environment:
       CHAOS_TOKEN: reliai-local-verification
       DB_POOL_TIMEOUT_SECONDS: "2"
