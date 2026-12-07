@@ -927,7 +927,7 @@ class MockProvider(LLMProvider): ...            # Deterministic, no API call
 **Configuration (all via environment variables — nothing hard-coded):**
 ```
 LLM_PROVIDER=gemini          # or: openai_compatible
-LLM_MODEL=gemini-2.0-flash   # any model name; set at deployment
+LLM_MODEL=gemini-3.5-flash-lite   # any model name; set at deployment
 LLM_API_KEY=...              # secret; never in source code
 LLM_TIMEOUT_SECONDS=30
 AI_MOCK_MODE=false

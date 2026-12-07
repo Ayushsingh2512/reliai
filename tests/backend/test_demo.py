@@ -4,6 +4,8 @@ from uuid import UUID
 import pytest
 from app.config import settings
 from app.core.diagnosis_provider import ProviderMode
+from app.models.signal import MetricSnapshot
+from app.models.topology import Service, ServiceType
 from app.tasks import celery_app, diagnose
 from httpx import AsyncClient
 from pytest import MonkeyPatch
@@ -109,6 +111,29 @@ async def test_queued_diagnosis_persists_once_after_redelivery(client, viewer_he
 
 
 @pytest.mark.asyncio
+async def test_analysis_direct_endpoint_works_when_demo_is_disabled(
+    client, viewer_headers, monkeypatch,
+):
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "demo_enabled", True)
+    incident_id = (await client.post("/api/v1/demo/incidents", headers=viewer_headers)).json()["id"]
+
+    # Disable demo mode and verify /api/v1/analysis/{incident_id} still functions independently.
+    monkeypatch.setattr(settings, "demo_enabled", False)
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "ai_mock_mode", True)
+
+    response = await client.post(
+        f"/api/v1/analysis/{incident_id}", headers=viewer_headers, json={"mode": "mock"},
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["is_mock"] is True
+    assert result["affected_component"] == "order-service"
+    assert result["failure_type"] == "CODE_ERROR"
+
+
+@pytest.mark.asyncio
 async def test_remediation_requires_engineer_review_and_persists_decision(
     client, viewer_headers, engineer_headers, monkeypatch,
 ):
@@ -131,3 +156,54 @@ async def test_remediation_requires_engineer_review_and_persists_decision(
     assert (await client.post(f"{path}/approve", headers=engineer_headers)).json() == review
     assert (await client.post(f"{path}/reject", headers=engineer_headers)).status_code == 409
     assert (await client.get(recommendations, headers=viewer_headers)).json() == [review]
+
+
+@pytest.mark.asyncio
+async def test_generic_incident_offline_analysis_and_non_s1_recommendation(
+    client: AsyncClient, db_session, engineer_headers: dict[str, str],
+) -> None:
+    service = Service(name=f"manual-svc-{UUID(int=42)}", service_type=ServiceType.DATABASE.value)
+    db_session.add(service)
+    await db_session.flush()
+    created = await client.post(
+        "/api/v1/incidents",
+        headers=engineer_headers,
+        json={"title": "Pool saturation", "severity": "HIGH"},
+    )
+    assert created.status_code == 201
+    incident_id = created.json()["id"]
+    db_session.add(
+        MetricSnapshot(
+            service_id=service.id,
+            incident_id=UUID(incident_id),
+            metric_name="db_connection_pool_available",
+            value=0.0,
+            collection_status="ok",
+        )
+    )
+    await db_session.commit()
+
+    analysed = await client.post(
+        f"/api/v1/analysis/{incident_id}", headers=engineer_headers, json={"mode": "offline"},
+    )
+    assert analysed.status_code == 200, analysed.text
+    body = analysed.json()
+    assert body["rca_mode"] == "RCA_BASELINE"
+    assert body["failure_type"] == "RESOURCE_EXHAUSTION"
+    recs = (await client.get(f"/api/v1/remediation/{incident_id}", headers=engineer_headers)).json()
+    assert len(recs) == 1 and recs[0]["status"] == "PENDING"
+
+
+@pytest.mark.asyncio
+async def test_live_diagnosis_requires_engineer_or_admin(
+    client: AsyncClient, monkeypatch: MonkeyPatch, viewer_headers: dict[str, str],
+) -> None:
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "demo_enabled", True)
+    incident_id = (await client.post("/api/v1/demo/incidents", headers=viewer_headers)).json()["id"]
+    assert (
+        await client.post(f"/api/v1/analysis/{incident_id}", headers=viewer_headers, json={"mode": "live"})
+    ).status_code == 403
+    assert (
+        await client.post(f"/api/v1/analysis/{incident_id}/trigger", headers=viewer_headers, params={"mode": "live"})
+    ).status_code == 403

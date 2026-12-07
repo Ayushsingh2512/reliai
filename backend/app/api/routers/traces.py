@@ -39,21 +39,21 @@ class _Scope(BaseModel):
 
 
 class _Attribute(BaseModel):
-    key: str
+    key: str = Field(max_length=128)
     value: dict[str, object]
 
 
 class _Resource(BaseModel):
-    attributes: list[_Attribute] = Field(default_factory=list)
+    attributes: list[_Attribute] = Field(default_factory=list, max_length=128)
 
 
 class _ResourceSpans(BaseModel):
     resource: _Resource = Field(default_factory=_Resource)
-    scopeSpans: list[_Scope] = Field(default_factory=list)
+    scopeSpans: list[_Scope] = Field(default_factory=list, max_length=100)
 
 
 class TraceBatch(BaseModel):
-    resourceSpans: list[_ResourceSpans] = Field(default_factory=list)
+    resourceSpans: list[_ResourceSpans] = Field(default_factory=list, max_length=100)
 
 
 class SpanReference(BaseModel):
@@ -94,5 +94,5 @@ async def ingest_traces(payload: TraceBatch, db: Database) -> dict[str, object]:
 @router.get("/api/v1/traces/{trace_id}", dependencies=[Depends(get_current_active_user)])
 async def read_trace(trace_id: Annotated[TraceId, Path()], db: Database) -> list[SpanReference]:
     rows = await db.scalars(select(TraceSpan).where(TraceSpan.trace_id == trace_id)
-                            .order_by(TraceSpan.started_at, TraceSpan.span_id))
+                            .order_by(TraceSpan.started_at, TraceSpan.span_id).limit(500))
     return [SpanReference.model_validate(span) for span in rows]

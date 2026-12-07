@@ -14,13 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.config import settings
+from app.models.user import User, UserRole
 from app.core.detection import (
     DB_LATENCY_EVIDENCE,
     POOL_EVIDENCE,
     REDIS_EVIDENCE,
     USER_DEPENDENCY_RATE,
 )
-from app.core.diagnosis_provider import Evidence, ProviderUnavailable, request_gemini
+from app.core.diagnosis_provider import Evidence, ProviderUnavailable, request_live_provider
 from app.core.study_detection import STUDY_METRICS, metric_value
 from app.core.study_rca import AgentReply, AlertContext, StudyDiagnosis, StudyRcaMode, run_study_rca
 from app.database import get_db
@@ -53,6 +54,8 @@ def list_experiments() -> list[ExperimentResult]:
     if not settings.experiment_results_directory:
         return []
     directory = Path(settings.experiment_results_directory)
+    if not directory.is_dir():
+        return []
     results = []
     for path in sorted(directory.glob("*.jsonl")):
         if not path.is_file() or path.is_symlink():
@@ -65,11 +68,25 @@ def list_experiments() -> list[ExperimentResult]:
                     continue
                 if not isinstance(row, dict) or row.get("type") != "detection":
                     continue
-                measurement = row.get("measurement") or {}
+                status = row.get("status")
+                scenario = row.get("scenario")
+                mode = row.get("mode")
+                repetition = row.get("repetition")
+                if not (
+                    isinstance(status, str)
+                    and isinstance(scenario, str)
+                    and isinstance(mode, str)
+                    and type(repetition) is int
+                ):
+                    continue
+                measurement = row.get("measurement")
+                detection_ms = (
+                    measurement.get("detection_ms") if isinstance(measurement, dict) else None
+                )
                 results.append(ExperimentResult(
-                    file=path.name, status=row["status"], scenario=row["scenario"], mode=row["mode"],
-                    repetition=row["repetition"], formal_study=row.get("formal_study", False),
-                    detection_ms=measurement.get("detection_ms"),
+                    file=path.name, status=status, scenario=scenario, mode=mode,
+                    repetition=repetition, formal_study=bool(row.get("formal_study", False)),
+                    detection_ms=detection_ms if type(detection_ms) is int else None,
                 ))
     return results[-200:]
 
@@ -87,11 +104,7 @@ async def study_evidence(db: AsyncSession, incident: Incident) -> tuple[AlertCon
         DB_LATENCY_EVIDENCE: "postgresql", POOL_EVIDENCE: "postgresql", REDIS_EVIDENCE: "redis",
         USER_DEPENDENCY_RATE: "user-service",
     }
-    evidence = [
-        Evidence(id=row.id, kind="Metric", service=supporting_metrics.get(row.metric_name, service.name),
-                 observation=f"{row.timestamp.isoformat()} {row.metric_name} = {row.value}")
-        for row, service in rows
-    ]
+    evidence: list[Evidence] = []
     source_ids = {
         UUID(value) for row, _ in rows
         if isinstance(value := (row.metric_labels or {}).get("source_snapshot_id"), str)
@@ -109,6 +122,24 @@ async def study_evidence(db: AsyncSession, incident: Incident) -> tuple[AlertCon
         select(Service).where(Service.id.in_([row.service_id for row in observed]))
     )}
     services.update(observed_names)
+    source_ids.update(row.id for row in observed)
+    # Place linked and supporting metrics before generic observed series so bounded agent views retain causal signals.
+    evidence.extend(
+        Evidence(id=row.id, kind="Metric", service=supporting_metrics.get(row.metric_name, service.name),
+                 observation=f"{row.timestamp.isoformat()} {row.metric_name} = {row.value}")
+        for row, service in rows
+    )
+    if source_ids:
+        for source in await db.scalars(select(MetricSnapshot).where(
+            MetricSnapshot.id.in_(source_ids), MetricSnapshot.service_id.in_(services),
+        ).order_by(MetricSnapshot.timestamp, MetricSnapshot.id)):
+            for metric, component in supporting_metrics.items():
+                value = (source.metric_labels or {}).get(metric)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    evidence.append(Evidence(
+                        id=uuid5(NAMESPACE_URL, f"{source.id}/{metric}"), kind="Metric", service=component,
+                        observation=f"{source.timestamp.isoformat()} {metric} = {value}",
+                    ))
     linked_metrics = {(service.id, row.metric_name) for row, service in rows}
     for snapshot in observed:
         for metric in STUDY_METRICS:
@@ -119,18 +150,6 @@ async def study_evidence(db: AsyncSession, incident: Incident) -> tuple[AlertCon
                 id=uuid5(NAMESPACE_URL, f"{snapshot.id}/{metric}"), kind="Metric",
                 service=services[snapshot.service_id], observation=f"{snapshot.timestamp.isoformat()} {metric} = {value}",
             ))
-    source_ids.update(row.id for row in observed)
-    if source_ids:
-        for source in await db.scalars(select(MetricSnapshot).where(
-            MetricSnapshot.id.in_(source_ids), MetricSnapshot.service_id.in_(services),
-        ).order_by(MetricSnapshot.timestamp, MetricSnapshot.id)):
-            for metric, component in supporting_metrics.items():
-                value = (source.metric_labels or {}).get(metric)
-                if isinstance(value, (int, float)):
-                    evidence.append(Evidence(
-                        id=uuid5(NAMESPACE_URL, f"{source.id}/{metric}"), kind="Metric", service=component,
-                        observation=f"{source.timestamp.isoformat()} {metric} = {value}",
-                    ))
     logs = (await db.scalars(select(LogSnapshot).where(
         LogSnapshot.service_id.in_(services), LogSnapshot.window_start.between(start, incident.detected_at),
         LogSnapshot.level == "ERROR",
@@ -172,7 +191,17 @@ async def read_study_context(incident_id: UUID, db: Database) -> dict[str, objec
 
 
 @router.post("/incidents/{incident_id}/analysis")
-async def evaluate_study_diagnosis(incident_id: UUID, request: StudyRequest, db: Database) -> dict[str, object]:
+async def evaluate_study_diagnosis(
+    incident_id: UUID,
+    request: StudyRequest,
+    db: Database,
+    user: Annotated[User, Depends(get_current_active_user)],
+) -> dict[str, object]:
+    if request.provider == "live" and user.role not in {UserRole.ADMIN.value, UserRole.ENGINEER.value}:
+        raise HTTPException(
+            status_code=403,
+            detail="Engineer or admin role required for live AI study evaluation",
+        )
     if not settings.formal_detection_study:
         raise HTTPException(status_code=404, detail="Comparative study is disabled")
     incident = await db.get(Incident, incident_id)
@@ -199,10 +228,15 @@ async def evaluate_study_diagnosis(incident_id: UUID, request: StudyRequest, db:
         return AgentReply(diagnosis=result) if output is AgentReply else result
 
     started = perf_counter()
+    total_budget = (
+        settings.rca_agent_max_iterations * settings.llm_timeout_seconds
+        if request.mode is StudyRcaMode.AGENT
+        else settings.llm_timeout_seconds
+    )
     try:
         result, citations, tool_calls = await run_study_rca(
-            request.mode, alert, evidence, mock if request.provider == "mock" else request_gemini,
-            timeout_seconds=settings.llm_timeout_seconds, max_tool_calls=settings.rca_agent_max_tool_calls,
+            request.mode, alert, evidence, mock if request.provider == "mock" else request_live_provider,
+            timeout_seconds=total_budget, max_tool_calls=settings.rca_agent_max_tool_calls,
             max_iterations=settings.rca_agent_max_iterations,
         )
     except ProviderUnavailable as exc:

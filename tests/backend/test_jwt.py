@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import uuid
 
 import jwt
@@ -29,8 +29,8 @@ def test_create_access_token_valid():
     assert "iat" in payload
     
     # Check that expiration is in the future
-    exp_time = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
-    assert exp_time > datetime.now(timezone.utc)
+    exp_time = datetime.fromtimestamp(payload["exp"], tz=UTC)
+    assert exp_time > datetime.now(UTC)
 
 def test_decode_access_token_success():
     user_id = str(uuid.uuid4())
@@ -42,7 +42,7 @@ def test_decode_access_token_success():
 def test_invalid_signature_rejected():
     user_id = str(uuid.uuid4())
     # Sign with a different secret
-    payload = {"sub": user_id, "exp": datetime.now(timezone.utc) + timedelta(minutes=15)}
+    payload = {"sub": user_id, "exp": datetime.now(UTC) + timedelta(minutes=15)}
     token = jwt.encode(payload, "wrong_secret_do_not_use_in_production_key", algorithm=settings.jwt_algorithm)
     
     with pytest.raises(TokenValidationError):
@@ -61,7 +61,7 @@ def test_malformed_token_rejected():
         decode_access_token("not.a.valid.jwt")
 
 def test_missing_sub_claim_rejected():
-    payload = {"exp": datetime.now(timezone.utc) + timedelta(minutes=15)}
+    payload = {"exp": datetime.now(UTC) + timedelta(minutes=15)}
     token = jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     
     with pytest.raises(TokenValidationError):

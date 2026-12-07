@@ -14,14 +14,14 @@ evaluation plan.
 
 ## Start the local demo
 
-Install Docker Desktop with the Linux engine and start it. Check that
-`docker info` shows a Server section, then run these commands from the
-repository root. On Bash, use `cp .env.example .env` for the first step.
-Keep your existing `.env` if you already have one and check the settings below.
+Install Docker Desktop with the Linux engine and start it. From Windows Explorer
+you can double-click [Start-ReliAI.bat](Start-ReliAI.bat) (and [Stop-ReliAI.bat](Stop-ReliAI.bat) to shut down): it creates `.env` from `.env.example`, launches all services including Celery workers, waits for database health, and opens http://localhost:5173.
+
+Or run manually from PowerShell (`docker info` should show a Server section):
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-docker compose up --build -d --wait --wait-timeout 240
+docker compose --profile jobs up --build -d --wait --wait-timeout 240
 docker compose ps
 Invoke-RestMethod http://localhost:8001/health/db
 ```
@@ -68,8 +68,10 @@ retains the saved investigations.
 
 ## Walk through the viva demo
 
-1. Open the workbench and create a local account, then sign in. Use a local
-   email such as `viva@example.com` and a password of at least eight characters.
+1. Open the workbench and create a local account (assigned the standard `user`
+   role), or sign in with the bootstrapped local engineer account from `.env`
+   (`engineer@reliai.local` / `EngineerLocal123!`). You can also provision an
+   `engineer` or `admin` account anytime with `python scripts/create_user.py`.
 2. Select **Create S1 sample**. ReliAI stores an incident, a metric snapshot
    showing 40 failed requests out of 100, and an HTTP 500 log snapshot.
 3. Review **Incident evidence**, then select **Run baseline analysis**.
@@ -79,9 +81,10 @@ retains the saved investigations.
 5. Sign out, sign back in, and reopen the sample to show that the result
    was saved in PostgreSQL.
 6. In a second sample, select **Mock provider** and analyze the fixture. Open
-   **Remediation review** to show the pending recommendation. An engineer or
-   administrator can approve or reject it. The decision records the reviewer
-   and time for a human to act on.
+   **Remediation review** to show the pending recommendation. Signed in as an
+   `engineer` or `admin` (such as `engineer@reliai.local`), approve or reject it,
+   and resolve incidents via **Resolve incident**. The decision records the
+   reviewer and time for a human to act on.
 7. Open **Dashboard**, **Metrics**, **Logs**, and **Dependencies** to follow the
    collected signals and the configured service topology.
 

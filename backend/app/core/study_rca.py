@@ -132,13 +132,19 @@ def baseline_diagnosis(alert: AlertContext, evidence: list[Evidence]) -> StudyDi
                     risk="LOW",
                 )],
             )
-    crash = next((item for item in evidence if item.kind.casefold() == "log"
-                  and "injected crash" in item.observation.casefold()), None)
-    if crash:
+    http_5xx_log = next((
+        item for item in evidence
+        if item.kind.casefold() == "log" and (
+            "injected crash" in item.observation.casefold()
+            or "'status': 500" in item.observation.casefold()
+            or "http 500" in item.observation.casefold()
+        )
+    ), None)
+    if http_5xx_log:
         return StudyDiagnosis(
-            root_cause_summary="The order service reported an application crash.",
-            affected_component=crash.service, failure_type="CODE_ERROR", confidence=0.70, matched_rule="R7",
-            citation_ids=[crash.id], suggested_investigation=["Inspect the failed checkout requests."],
+            root_cause_summary="The service reported an application-level HTTP 500 failure.",
+            affected_component=http_5xx_log.service, failure_type="CODE_ERROR", confidence=0.70, matched_rule="R7",
+            citation_ids=[http_5xx_log.id], suggested_investigation=["Inspect the failed request logs and stack traces."],
         )
     return StudyDiagnosis(
         root_cause_summary="The available evidence does not establish the cause.",

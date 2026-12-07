@@ -196,7 +196,7 @@ async def test_dependency_errors_with_slow_requests_open_only_specific_incident(
 
 async def test_two_polls_create_one_investigation_and_link_collected_evidence(
     db_session: AsyncSession, client: httpx.AsyncClient,
-    viewer_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+    viewer_headers: dict[str, str], engineer_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "environment", "development")
     monkeypatch.setattr(settings, "demo_enabled", True)
@@ -260,7 +260,7 @@ async def test_two_polls_create_one_investigation_and_link_collected_evidence(
         response = await client.patch(
             f"/api/v1/incidents/{incident.id}",
             json={"status": "RESOLVED"},
-            headers=viewer_headers,
+            headers=engineer_headers,
         )
         assert response.status_code == 200
         assert response.json()["resolved_at"]

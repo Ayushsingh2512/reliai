@@ -25,11 +25,11 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_UR
 # so this must happen before any app module is imported.
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
-from app.config import settings  # noqa: E402
-from app.core.security import create_access_token, hash_password  # noqa: E402
-from app.database import AsyncSessionLocal, engine  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models.user import User, UserRole  # noqa: E402
+from app.config import settings
+from app.core.security import create_access_token, hash_password
+from app.database import AsyncSessionLocal, engine
+from app.main import app
+from app.models.user import User, UserRole
 
 TEST_DB_URL = make_url(TEST_DATABASE_URL)
 TEST_DB_NAME = TEST_DB_URL.database or ""

@@ -21,7 +21,7 @@ services:
     env_file:
       - ${RELIAI_VERIFY_ENV_FILE:-.env.example}
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_API_PORT:-18001}:8000"]
-    command: sh -c "alembic upgrade head && python /scripts/seed_topology.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    command: sh -c "alembic upgrade head && python /scripts/seed_topology.py && python /scripts/create_user.py --bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8000), 5); s.sendall(b'GET /health/db HTTP/1.0\\r\\n\\r\\n'); raise SystemExit(0 if b' 200 ' in s.makefile('rb').readline(128) else 1)"]
       interval: 10s
@@ -40,8 +40,10 @@ services:
       INGEST_API_KEY_HASH: 3ece48253ab38362443260513ce8e5cd680255da4a0b264748b6b560120074bf
       TEST_DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai_acceptance_test
       CHAOS_TOKEN: reliai-local-verification
+      BOOTSTRAP_ENGINEER_EMAIL: engineer@reliai.local
+      BOOTSTRAP_ENGINEER_PASSWORD: EngineerLocal123!
     volumes: !override
-      - ./scripts/seed_topology.py:/scripts/seed_topology.py:ro
+      - ./scripts:/scripts:ro
       - ./experiments/results:/experiment-results:ro
       - ./tests:/verification/tests:ro
       - ./pytest.ini:/verification/pytest.ini:ro
@@ -113,6 +115,8 @@ services:
     environment:
       CHAOS_TOKEN: reliai-local-verification
       DB_POOL_TIMEOUT_SECONDS: "2"
+      RELIAI_LOG_INGEST_URL: http://backend:8000/ingest/v1/logs
+      INGEST_API_KEY: reliai-local-trace-verification
   prometheus:
     ports: !override ["127.0.0.1:${RELIAI_VERIFY_PROMETHEUS_PORT:-19090}:9090"]
   otel-collector:
