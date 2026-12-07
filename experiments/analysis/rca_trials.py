@@ -10,8 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
+from pydantic import BaseModel
+
 from app.config import settings
-from app.core.diagnosis_provider import Evidence, ProviderUnavailable, request_gemini
+from app.core.diagnosis_provider import Evidence, ProviderUnavailable, request_live_provider
 from app.core.study_rca import (
     AgentReply,
     AlertContext,
@@ -19,7 +21,6 @@ from app.core.study_rca import (
     StudyRcaMode,
     run_study_rca,
 )
-from pydantic import BaseModel
 
 
 def mock_provider(alert, evidence, mode):
@@ -49,7 +50,7 @@ async def evaluate(context, mode, provider):
         return {"status": "blocked", "failure": "A comparative provider was not selected"}
     alert = AlertContext.model_validate(context["alert"])
     evidence = [Evidence.model_validate(row) for row in context["evidence"]]
-    generate = mock_provider(alert, evidence, mode) if provider == "mock" else request_gemini
+    generate = mock_provider(alert, evidence, mode) if provider == "mock" else request_live_provider
     started_at = datetime.now(UTC)
     started = perf_counter()
     try:

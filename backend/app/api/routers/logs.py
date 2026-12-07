@@ -72,15 +72,19 @@ async def query_logs(
     snapshots = await db.scalars(statement.order_by(LogSnapshot.window_start.desc(), LogSnapshot.id).limit(limit))
     lines = {row.id: LogLine(id=row.id, timestamp=row.window_start.replace(tzinfo=UTC), level=row.level,
                              message=row.message, source="postgresql") for row in snapshots}
+    seen_fingerprints = {(line.timestamp, line.level or "", line.message or "") for line in lines.values()}
     available = False
     if settings.redis_url:
         try:
             async with open_log_buffer(settings.redis_url) as cache:
                 for entry in await recent_logs(cache, node.id):
+                    fingerprint = (entry.timestamp, entry.level, entry.message)
                     if ((not level or entry.level == level.upper()) and (not since or entry.timestamp >= since)
-                            and query.casefold() in entry.message.casefold()):
+                            and query.casefold() in entry.message.casefold()
+                            and fingerprint not in seen_fingerprints):
                         lines.setdefault(entry.id, LogLine(id=entry.id, timestamp=entry.timestamp,
                                                            level=entry.level, message=entry.message, source="redis"))
+                        seen_fingerprints.add(fingerprint)
                 available = True
         except RedisError as exc:
             logger.warning("Redis logs unavailable for %s (%s)", node.name, type(exc).__name__)

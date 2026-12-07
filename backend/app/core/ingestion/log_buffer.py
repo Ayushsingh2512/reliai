@@ -1,10 +1,13 @@
+import logging
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 from redis.asyncio import Redis
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 MAX_BUFFERED_LOGS = 1000
 BUFFER_TTL_SECONDS = 3600
@@ -40,4 +43,10 @@ async def append_logs(cache: Redis, service_id: UUID, entries: list[BufferedLog]
 
 async def recent_logs(cache: Redis, service_id: UUID) -> list[BufferedLog]:
     rows = await cache.lrange(f"reliai:logs:{service_id}", 0, MAX_BUFFERED_LOGS - 1)
-    return [BufferedLog.model_validate_json(row) for row in rows]
+    entries: list[BufferedLog] = []
+    for row in rows:
+        try:
+            entries.append(BufferedLog.model_validate_json(row))
+        except ValidationError as exc:
+            logger.warning("Skipping malformed buffered log entry for %s: %s", service_id, exc)
+    return entries

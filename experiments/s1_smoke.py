@@ -70,13 +70,18 @@ def wait_for_user_readiness(client: httpx.Client, url: str) -> None:
     raise RuntimeError("User service did not become ready before its fault check")
 
 
+def docker_compose_cmd(project: str) -> list[str]:
+    context = os.getenv("RELIAI_DOCKER_CONTEXT", "").strip()
+    base = ["docker", "--context", context] if context else ["docker"]
+    return [
+        *base, "compose", "--env-file", ".env.example",
+        "-f", "docker-compose.yml", "-f", "docker-compose.verify.yml", "-p", project,
+    ]
+
+
 def change_service_state(project: str, action: str, service: str) -> None:
     root = Path(__file__).resolve().parents[1]
-    subprocess.run([
-        "docker", "--context", "desktop-linux", "compose", "--env-file", ".env.example",
-        "-f", "docker-compose.yml", "-f", "docker-compose.verify.yml", "-p", project,
-        action, service,
-    ], cwd=root, check=True, timeout=60, stdout=sys.stderr)
+    subprocess.run([*docker_compose_cmd(project), action, service], cwd=root, check=True, timeout=60, stdout=sys.stderr)
 
 
 def report_progress(event: str, **fields: object) -> None:
@@ -156,13 +161,23 @@ def study_measurement(args, get, service, baseline_incidents, baseline_samples, 
     }
 
 
+def authenticate_smoke_clients(client: httpx.Client, api: str) -> tuple[dict[str, str], dict[str, str]]:
+    identity = {"email": f"smoke-{uuid4()}@example.com", "password": "S1-Local-Measurement-Only"}
+    client.post(f"{api}/auth/register", json=identity).raise_for_status()
+    viewer_token = client.post(f"{api}/auth/login", json=identity).raise_for_status().json()["access_token"]
+    engineer_creds = {
+        "email": os.getenv("RELIAI_ENGINEER_EMAIL", "engineer@reliai.local"),
+        "password": os.getenv("RELIAI_ENGINEER_PASSWORD", "EngineerLocal123!"),
+    }
+    engineer_login = client.post(f"{api}/auth/login", json=engineer_creds)
+    engineer_token = engineer_login.json()["access_token"] if engineer_login.is_success else viewer_token
+    return {"Authorization": f"Bearer {viewer_token}"}, {"Authorization": f"Bearer {engineer_token}"}
+
+
 def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> dict[str, object]:
     with httpx.Client(timeout=15) as client:
         api = args.api + "/api/v1"
-        identity = {"email": f"smoke-{uuid4()}@example.com", "password": "S1-Local-Measurement-Only"}
-        client.post(f"{api}/auth/register", json=identity).raise_for_status()
-        token = client.post(f"{api}/auth/login", json=identity).raise_for_status().json()["access_token"]
-        authorization = {"Authorization": f"Bearer {token}"}
+        authorization, engineer_auth = authenticate_smoke_clients(client, api)
         chaos = {"X-Chaos-Token": args.chaos_token}
 
         def get(path: str):
@@ -484,7 +499,7 @@ def measure(args: argparse.Namespace, simultaneous: Barrier | None = None) -> di
                         ).raise_for_status().json()["db_query_p99_ms"]
                         if not 0 < details["recovered_query_p99_ms"] < 1000:
                             raise RuntimeError("The PostgreSQL query metrics did not recover")
-                    client.patch(f"{api}/incidents/{incident['id']}", headers=authorization,
+                    client.patch(f"{api}/incidents/{incident['id']}", headers=engineer_auth,
                                  json={"status": "RESOLVED"}).raise_for_status()
                     if get(f"/incidents/{incident['id']}")["status"] != "RESOLVED":
                         raise RuntimeError("The saved incident did not reach RESOLVED")

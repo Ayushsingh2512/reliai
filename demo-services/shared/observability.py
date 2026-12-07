@@ -1,9 +1,10 @@
 import json
 import logging
 import os
+import re
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Callable
 from urllib.request import Request as URLRequest
 from urllib.request import urlopen
 
@@ -75,7 +76,7 @@ def setup_opentelemetry(app: FastAPI, service_name: str):
         SQLAlchemyInstrumentor().instrument()
 
 def setup_prometheus(app: FastAPI):
-    Instrumentator().instrument(app).expose(app)
+    Instrumentator(excluded_handlers=["/health", "/metrics"]).instrument(app).expose(app)
 
 class RequestContextMiddleware:
     def __init__(self, service_name: str):
@@ -84,7 +85,8 @@ class RequestContextMiddleware:
         self.ingest_key = os.getenv("INGEST_API_KEY", "")
         
     async def __call__(self, request: Request, call_next: Callable) -> Response:
-        request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        raw_request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        request_id = re.sub(r"[\r\n\t\x00-\x1f\x7f]", "", raw_request_id)[:100] or str(uuid.uuid4())
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(
             request_id=request_id,
@@ -92,15 +94,18 @@ class RequestContextMiddleware:
             method=request.method,
             service=self.service_name,
         )
-        
-        # Capture current trace_id to correlate logs with traces
+
+        # Capture current trace_id to correlate logs with traces (OTel middleware runs outermost).
         current_span = trace.get_current_span()
         trace_id = None
         if current_span and current_span.is_recording():
             trace_id = format(current_span.get_span_context().trace_id, "032x")
             structlog.contextvars.bind_contextvars(trace_id=trace_id)
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        finally:
+            structlog.contextvars.clear_contextvars()
         response.headers["X-Request-ID"] = request_id
         if self.ingest_url and self.ingest_key and request.url.path not in {"/health", "/metrics"}:
             tasks = BackgroundTasks([response.background] if response.background is not None else None)
@@ -109,7 +114,7 @@ class RequestContextMiddleware:
                 "timestamp": datetime.now(UTC).isoformat(),
                 "level": level,
                 "message": f"{request.method} {request.url.path} returned HTTP {response.status_code}"[:4000],
-                "request_id": request_id[:100],
+                "request_id": request_id,
                 "trace_id": trace_id,
             }
             tasks.add_task(send_log, self.ingest_url, self.ingest_key, self.service_name, entry)
@@ -118,6 +123,7 @@ class RequestContextMiddleware:
 
 def setup_observability(app: FastAPI, service_name: str):
     setup_structured_logging()
+    # Register RequestContextMiddleware before FastAPIInstrumentor (LIFO -> OTel wraps outer).
+    app.middleware("http")(RequestContextMiddleware(service_name))
     setup_opentelemetry(app, service_name)
     setup_prometheus(app)
-    app.middleware("http")(RequestContextMiddleware(service_name))

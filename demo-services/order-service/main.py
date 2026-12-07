@@ -23,6 +23,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
+from urllib.request import Request as URLRequest
+from urllib.request import urlopen
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -37,6 +40,7 @@ from sqlalchemy.engine import Result
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.sql.elements import TextClause
+from starlette.background import BackgroundTasks
 
 SERVICE_NAME = os.environ.get("SERVICE_NAME", "order-service")
 DATABASE_URL = os.environ.get(
@@ -45,6 +49,8 @@ DATABASE_URL = os.environ.get(
 )
 DEMO_DB_SCHEMA = os.environ.get("DEMO_DB_SCHEMA", "demo")
 CHAOS_TOKEN = os.environ.get("CHAOS_TOKEN", "")
+LOG_INGEST_URL = os.environ.get("RELIAI_LOG_INGEST_URL", "")
+INGEST_API_KEY = os.environ.get("INGEST_API_KEY", "")
 METRICS_WINDOW_SECONDS = max(1, int(os.environ.get("METRICS_WINDOW_SECONDS", "60")))
 LOG_BUFFER_SIZE = max(1, int(os.environ.get("LOG_BUFFER_SIZE", "1000")))
 DB_POOL_SIZE = 5
@@ -194,19 +200,28 @@ class RollingMetrics:
 
     def __init__(self, window_seconds: int) -> None:
         self.window_seconds = window_seconds
-        self._samples: deque[tuple[float, float, bool]] = deque()
+        self._samples: deque[tuple[float, float, bool]] = deque(maxlen=10000)
+        self._last_slow_wall_ts: float | None = None
 
     def record(self, duration_ms: float, is_error: bool) -> None:
         now = time.monotonic()
         self._samples.append((now, duration_ms, is_error))
+        if duration_ms > 500:
+            self._last_slow_wall_ts = time.time()
         self._prune(now)
 
     def reset(self) -> None:
         self._samples.clear()
+        self._last_slow_wall_ts = None
 
     def last_slow_request(self) -> float | None:
         self._prune(time.monotonic())
         return next((timestamp for timestamp, duration, _ in reversed(self._samples) if duration > 500), None)
+
+    def last_slow_request_ts(self) -> float | None:
+        if self.last_slow_request() is None:
+            return None
+        return self._last_slow_wall_ts
 
     def _prune(self, now: float) -> None:
         cutoff = now - self.window_seconds
@@ -285,8 +300,9 @@ async def expire_resource_fault(duration_seconds: int) -> None:
 
 async def saturate_pool(duration_seconds: int) -> None:
     global held_connections, resource_expiry
+    slots = available_db_connections()
     async with AsyncExitStack() as connections:
-        for _ in range(DB_POOL_CAPACITY):
+        for _ in range(slots):
             await connections.enter_async_context(engine.connect())
         held_connections = connections.pop_all()
     resource_expiry = asyncio.create_task(expire_resource_fault(duration_seconds))
@@ -399,9 +415,41 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(title="Demo Order Service", lifespan=lifespan)
-Instrumentator(excluded_handlers=list(CHAOS_EXEMPT_PATHS)).instrument(app).expose(
-    app, endpoint="/prometheus",
-)
+
+
+_TRACEPARENT_RE = re.compile(r"^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$")
+
+
+def _extract_trace_id(traceparent: str | None) -> str | None:
+    if not traceparent:
+        return None
+    match = _TRACEPARENT_RE.fullmatch(traceparent.strip().lower())
+    return match.group(1) if match else None
+
+
+def _forward_log_entry(
+    level: str, message: str, request_id: str, trace_id: str | None = None,
+) -> None:
+    if not (LOG_INGEST_URL and INGEST_API_KEY):
+        return
+    entry: dict[str, Any] = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "level": level,
+        "message": message[:4000],
+        "request_id": request_id[:100],
+    }
+    if trace_id is not None:
+        entry["trace_id"] = trace_id
+    req = URLRequest(
+        LOG_INGEST_URL,
+        headers={"Content-Type": "application/json", "X-API-Key": INGEST_API_KEY},
+        data=json.dumps({"service": SERVICE_NAME, "entries": [entry]}).encode(),
+    )
+    try:
+        with urlopen(req, timeout=2):
+            pass
+    except OSError as exc:
+        logger.debug("ReliAI log ingestion unavailable: %s", type(exc).__name__)
 
 
 @app.middleware("http")
@@ -412,6 +460,10 @@ async def observability_middleware(request: Request, call_next: Any) -> Response
         return response
 
     request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    traceparent = request.headers.get("traceparent")
+    trace_id = _extract_trace_id(traceparent)
+    request.state.traceparent = traceparent if trace_id else None
+    request.state.trace_id = trace_id
     started = time.perf_counter()
     state = chaos.active()
     error: str | None = None
@@ -448,6 +500,7 @@ async def observability_middleware(request: Request, call_next: Any) -> Response
         level = logging.WARNING
     else:
         level = logging.INFO
+    level_name = logging.getLevelName(level)
     logger.log(
         level,
         "http_request",
@@ -460,11 +513,23 @@ async def observability_middleware(request: Request, call_next: Any) -> Response
         },
     )
     response.headers["X-Request-ID"] = request_id
+    if LOG_INGEST_URL and INGEST_API_KEY and path != "/health":
+        summary = f"{request.method} {path} returned HTTP {status_code}"
+        if error:
+            summary = f"{summary}: {error}"
+        tasks = BackgroundTasks([response.background] if response.background is not None else None)
+        tasks.add_task(_forward_log_entry, level_name, summary, request_id, trace_id)
+        response.background = tasks
     return response
 
 
+Instrumentator(excluded_handlers=list(CHAOS_EXEMPT_PATHS)).instrument(app).expose(
+    app, endpoint="/prometheus",
+)
+
+
 class OrderCreate(BaseModel):
-    user_id: str = Field(min_length=1, max_length=50)
+    user_id: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_-]{1,50}$")
     item: str = Field(min_length=1, max_length=255)
     amount: float = Field(gt=0, le=1_000_000)
 
@@ -525,7 +590,7 @@ async def readiness() -> dict[str, str]:
     try:
         async with engine.connect() as connection:
             await connection.execute(text(f"SELECT 1 FROM {ORDERS_TABLE} LIMIT 1"))
-    except SQLAlchemyError as exc:
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
         logger.warning("order database readiness failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Order database unavailable") from exc
     return {"status": "ready"}
@@ -538,6 +603,7 @@ async def get_metrics() -> dict[str, Any]:
     payload["db_connection_pool_available"] = available_db_connections()
     payload["db_query_p99_ms"] = db_metrics.snapshot()["p99_ms"]
     payload["last_slow_request_monotonic"] = metrics.last_slow_request()
+    payload["last_slow_request_ts"] = metrics.last_slow_request_ts()
     resident_bytes = REGISTRY.get_sample_value("process_resident_memory_bytes")
     if resident_bytes is not None:
         payload["process_resident_memory_bytes"] = int(resident_bytes)
@@ -602,13 +668,16 @@ async def create_order(order: OrderCreate) -> dict[str, Any]:
             await session.commit()
     except InjectedDatabaseError:
         raise HTTPException(status_code=503, detail="Database unavailable (chaos: db_error)")
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError, TimeoutError):
         raise HTTPException(status_code=503, detail="Database unavailable")
     return _order_payload(row)
 
 
 @app.get("/orders")
-async def list_orders() -> dict[str, Any]:
+async def list_orders(
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, Any]:
     try:
         _check_db_chaos()
         async with AsyncSessionLocal() as session:
@@ -620,13 +689,15 @@ async def list_orders() -> dict[str, Any]:
                         SELECT id, user_id, item, amount, status, created_at
                         FROM {ORDERS_TABLE}
                         ORDER BY created_at DESC, id
+                        LIMIT :limit OFFSET :offset
                         """
-                    )
+                    ),
+                    {"limit": limit, "offset": offset},
                 )
             ).mappings().all()
     except InjectedDatabaseError:
         raise HTTPException(status_code=503, detail="Database unavailable (chaos: db_error)")
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError, TimeoutError):
         raise HTTPException(status_code=503, detail="Database unavailable")
     return {"orders": [_order_payload(row) for row in rows], "count": len(rows)}
 
@@ -651,7 +722,7 @@ async def get_order(order_id: str, request: Request, include_user: bool = False)
             ).mappings().fetchone()
     except InjectedDatabaseError:
         raise HTTPException(status_code=503, detail="Database unavailable (chaos: db_error)")
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError, TimeoutError):
         raise HTTPException(status_code=503, detail="Database unavailable")
     if row is None:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -667,14 +738,32 @@ async def get_order(order_id: str, request: Request, include_user: bool = False)
         redis_metrics.record((time.perf_counter() - started) * 1000, False)
         redis_operations.labels(outcome="success").inc()
     if include_user:
-        if user_service_url is None:
+        if not user_service_url:
             raise HTTPException(status_code=503, detail="User service URL is unavailable")
         started = time.perf_counter()
+        target_user_id = quote(str(payload["user_id"]), safe="")
         try:
-            upstream = await request.app.state.user_client.get(
-                f"{user_service_url}/users/{payload['user_id']}",
+            traceparent = getattr(request.state, "traceparent", None)
+            headers = {"traceparent": traceparent} if isinstance(traceparent, str) else None
+            upstream = (
+                await request.app.state.user_client.get(
+                    f"{user_service_url}/users/{target_user_id}",
+                    headers=headers,
+                )
+                if headers
+                else await request.app.state.user_client.get(
+                    f"{user_service_url}/users/{target_user_id}"
+                )
             )
             upstream.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                raise HTTPException(
+                    status_code=exc.response.status_code,
+                    detail="Order user lookup failed",
+                ) from exc
+            user_dependency_metrics.record((time.perf_counter() - started) * 1000, True)
+            raise HTTPException(status_code=503, detail="Order user dependency unavailable") from exc
         except httpx.HTTPError as exc:
             user_dependency_metrics.record((time.perf_counter() - started) * 1000, True)
             raise HTTPException(status_code=503, detail="Order user dependency unavailable") from exc
@@ -694,7 +783,7 @@ async def set_chaos(
         if payload.mode == "pool_saturation":
             try:
                 await saturate_pool(payload.duration_seconds)
-            except SQLAlchemyError as exc:
+            except (SQLAlchemyError, OSError, TimeoutError) as exc:
                 raise HTTPException(status_code=503, detail="Could not reserve the demo database pool") from exc
         if payload.mode == "memory_pressure":
             held_memory = await asyncio.to_thread(allocate_pressure_memory)

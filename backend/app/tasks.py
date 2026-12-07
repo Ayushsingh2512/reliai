@@ -1,19 +1,19 @@
 """Celery tasks for the existing collectors and persistent diagnosis workflow."""
 
 import asyncio
-from time import time
+from time import monotonic, time
 from uuid import UUID
 
 from celery import Celery  # type: ignore[import-untyped]
 from fastapi import HTTPException
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import LockError, RedisError
 from sqlalchemy.exc import DBAPIError
 
-from app.api.routers.demo import DiagnosisRequest, analyse_sample
 from app.config import settings
 from app.core.diagnosis_provider import ProviderMode
 from app.core.ingestion.collector import create_collector
+from app.core.rca_service import DiagnosisRequest, analyse_incident
 from app.database import AsyncSessionLocal, engine
 
 celery_app = Celery("reliai", broker=settings.celery_broker_url, backend=settings.celery_result_backend)
@@ -44,7 +44,7 @@ async def diagnose(incident_id: UUID, mode: ProviderMode) -> dict[str, object]:
         async with AsyncSessionLocal() as db:
             try:
                 # The existing incident-row lock and unique result protect against redelivery.
-                diagnosis = await analyse_sample(incident_id, db, DiagnosisRequest(mode=mode))
+                diagnosis = await analyse_incident(incident_id, db, DiagnosisRequest(mode=mode))
             except HTTPException as exc:
                 if exc.status_code == 503:
                     raise TransientDiagnosisError(str(exc.detail)) from None
@@ -71,12 +71,49 @@ async def collect_once(slot: int) -> list[str]:
                         service_name="user-service", base_url=settings.user_service_url,
                         metrics_path="/signals", collect_logs=False,
                     ))
+                supports_state = callable(getattr(redis, "get", None))
+                if supports_state:
+                    for collector in collectors:
+                        cursor = await redis.get(f"reliai:collector:cursor:{collector.service_name}")
+                        if cursor is not None:
+                            try:
+                                collector._log_cursor = max(0, int(cursor))
+                            except ValueError:
+                                pass
+                    last_cleanup = await redis.get("reliai:collector:last_cleanup")
+                    if last_cleanup is not None:
+                        try:
+                            delta = max(0.0, time() - float(last_cleanup))
+                            for collector in collectors:
+                                collector._last_cleanup = max(0.0, monotonic() - delta)
+                        except ValueError:
+                            pass
+                    else:
+                        now_mono = monotonic()
+                        for collector in collectors:
+                            collector._last_cleanup = now_mono
                 async with asyncio.timeout(90):
-                    return [result.status for result in await asyncio.gather(
+                    statuses = [result.status for result in await asyncio.gather(
                         *(collector.poll_once() for collector in collectors),
                     )]
+                if supports_state:
+                    for collector in collectors:
+                        await redis.set(
+                            f"reliai:collector:cursor:{collector.service_name}",
+                            str(collector._log_cursor),
+                            ex=max(3600, settings.snapshot_retention_hours * 3600),
+                        )
+                    await redis.set(
+                        "reliai:collector:last_cleanup",
+                        str(time()),
+                        ex=max(3600, settings.snapshot_retention_hours * 3600),
+                    )
+                return statuses
             finally:
-                await lock.release()
+                try:
+                    await lock.release()
+                except LockError:
+                    pass
     finally:
         for collector in collectors:
             await collector.aclose()

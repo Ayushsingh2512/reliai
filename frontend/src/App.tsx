@@ -1,64 +1,74 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
-import { Activity, ArrowRight, BellRing, ChartNoAxesCombined, CircleAlert, Clock3, FlaskConical, GitFork, LayoutDashboard, List, LogOut, Plus, RefreshCw, Server, Sparkles, History, Waypoints } from 'lucide-react'
-import { RequestError, request } from './api'
-import Monitoring from './Monitoring'
-import { Button, Empty, EvidenceViewer, PageHeading, Panel, Pill, RcaPanel, Skeleton, Status, Wordmark } from './UI'
-import type { EvidenceItem as Evidence, RcaData } from './UI'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent, MouseEvent } from 'react'
+import {
+  Activity, BellRing, ChartNoAxesCombined, FlaskConical, GitFork, LayoutDashboard,
+  List, LogOut, Menu, Server, Sparkles, Waypoints, X,
+} from 'lucide-react'
+import {
+  RequestError, getAccessToken, refreshAccessToken, request, setAuthExpiredListener, setTokenRefreshListener, storeAccessToken,
+} from './api'
+import { AuthScreen } from './components/AuthScreen'
+import { IncidentWorkbench } from './components/IncidentWorkbench'
+import MonitoringPages from './components/MonitoringPages'
+import { Button, Empty, Panel, Pill, Wordmark } from './components/UI'
+import type {
+  Diagnosis, Evidence, Incident, IncidentEvent, Investigation, LinkedSignals,
+  Recommendation, UserProfile,
+} from './types'
 import './App.css'
 
-type Incident = {
-  id: string
-  title: string
-  description: string
-  severity: string
-  status: string
-  detected_at: string
-  created_by_rule: string | null
-}
-type Diagnosis = RcaData & {
-  rca_mode: string
-  is_mock: boolean
-}
-const providerLabels = {
-  offline: 'Offline baseline',
-  mock: 'Mock provider',
-  live: 'Live Gemini provider',
-} as const
-type ProviderMode = keyof typeof providerLabels
-type Investigation = {
-  evidence: Evidence[]
-  diagnosis: Diagnosis | null
-  linked_poll_count: number | null
-  latest_poll_at: string | null
-}
-type LinkedSignals = {
-  metrics: { id: string; service: string; metric_name: string; value: number | null; timestamp: string; p99_ms: number | null }[]
-  logs: { id: string; service: string; message: string | null; timestamp: string }[]
-}
-type IncidentEvent = { id: string; actor: string; message: string | null; occurred_at: string; event_type?: string }
-type Recommendation = { id: string; action: string; reason: string; risk: string; status: string; reviewed_at: string | null }
+const MONITORING_SECTIONS = new Set([
+  'dashboard',
+  'services',
+  'metrics',
+  'logs',
+  'dependencies',
+  'analytics',
+  'ai-analysis',
+  'experiments',
+])
 
-const path = window.location.pathname
-const workbench = path === '/' || path === '/incidents' || path.startsWith('/incidents/')
-const requestedIncident = path.match(/^\/incidents\/([a-f0-9-]{36})$/)?.[1]
+function isWorkbenchPath(pathname: string) {
+  return pathname === '/' || pathname === '/incidents' || pathname.startsWith('/incidents/')
+}
 
-const navigation = [
-  { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-  { label: 'Incidents', href: '/incidents', icon: BellRing },
-  { label: 'AI Analysis', href: '/ai-analysis', icon: Sparkles },
-  { label: 'Services', href: '/services', icon: Server },
-  { label: 'Metrics', href: '/metrics', icon: Activity },
-  { label: 'Logs', href: '/logs', icon: List },
-  { label: 'Dependencies', href: '/dependencies', icon: GitFork },
-  { label: 'Analytics', href: '/analytics', icon: ChartNoAxesCombined },
-  { label: 'Experiments', href: '/experiments', icon: FlaskConical },
+function isKnownMonitoringPath(pathname: string) {
+  const section = pathname.split('/')[1] || ''
+  return MONITORING_SECTIONS.has(section)
+}
+
+function parseIncidentId(pathname: string) {
+  return pathname.match(/^\/incidents\/([a-f0-9-]{36})$/)?.[1]
+}
+
+const navGroups = [
+  {
+    group: 'Command',
+    items: [
+      { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+      { label: 'Incidents', href: '/incidents', icon: BellRing },
+      { label: 'AI Analysis', href: '/ai-analysis', icon: Sparkles },
+    ],
+  },
+  {
+    group: 'Telemetry',
+    items: [
+      { label: 'Services', href: '/services', icon: Server },
+      { label: 'Metrics', href: '/metrics', icon: Activity },
+      { label: 'Logs', href: '/logs', icon: List },
+      { label: 'Dependencies', href: '/dependencies', icon: GitFork },
+    ],
+  },
+  {
+    group: 'Research',
+    items: [
+      { label: 'Analytics', href: '/analytics', icon: ChartNoAxesCombined },
+      { label: 'Experiments', href: '/experiments', icon: FlaskConical },
+    ],
+  },
 ]
 
-function timeLabel(value: string) {
-  const timestamp = /Z$|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`
-  return new Date(timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
+const allNavItems = navGroups.flatMap((section) => section.items)
 
 async function fetchIncidents(token: string) {
   return (await request<{ items: Incident[] }>('/incidents?limit=100', token)).items
@@ -69,20 +79,30 @@ async function fetchInvestigation(id: string, token: string) {
     request<Incident>(`/incidents/${id}`, token),
     request<Investigation>(`/demo/incidents/${id}/investigation`, token).catch(async (cause: unknown) => {
       if (!(cause instanceof RequestError) || cause.status !== 404) throw cause
-      const signals = await request<LinkedSignals>(`/incidents/${id}/signals`, token)
+      const [signals, savedDiagnosis] = await Promise.all([
+        request<LinkedSignals>(`/incidents/${id}/signals`, token),
+        request<Diagnosis>(`/analysis/${id}`, token).catch((err: unknown) => {
+          if (err instanceof RequestError && err.status === 404) return null
+          throw err
+        }),
+      ])
       const evidence: Evidence[] = [
-        ...signals.metrics.map(row => ({
-          id: row.id, service: row.service, kind: 'Metric',
+        ...signals.metrics.map((row) => ({
+          id: row.id,
+          service: row.service,
+          kind: 'Metric',
           observation: row.p99_ms == null
             ? `${row.timestamp} · ${row.metric_name}: ${row.value ?? 'unavailable'}`
             : `${row.timestamp} · p99 request latency: ${row.p99_ms.toFixed(0)} ms`,
         })),
-        ...signals.logs.map(row => ({
-          id: row.id, service: row.service, kind: 'Log',
+        ...signals.logs.map((row) => ({
+          id: row.id,
+          service: row.service,
+          kind: 'Log',
           observation: `${row.timestamp} · ${row.message ?? 'No log message'}`,
         })),
       ]
-      return { evidence, diagnosis: null, linked_poll_count: null, latest_poll_at: null }
+      return { evidence, diagnosis: savedDiagnosis, linked_poll_count: null, latest_poll_at: null }
     }),
     request<IncidentEvent[]>(`/incidents/${id}/events`, token),
     request<Recommendation[]>(`/remediation/${id}`, token),
@@ -90,20 +110,57 @@ async function fetchInvestigation(id: string, token: string) {
 }
 
 export default function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem('reliai.accessToken') || '')
+  const [path, setPath] = useState(() => window.location.pathname)
+  const [token, setToken] = useState(() => getAccessToken())
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [selected, setSelected] = useState<Incident | null>(null)
   const [investigation, setInvestigation] = useState<Investigation | null>(null)
   const [events, setEvents] = useState<IncidentEvent[]>([])
   const [recommendations, setRecommendations] = useState<Recommendation[]>([])
   const [role, setRole] = useState('')
+  const [userEmail, setUserEmail] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [infoNotice, setInfoNotice] = useState('')
   const [register, setRegister] = useState(false)
-  const [provider, setProvider] = useState<ProviderMode>('offline')
+  const [autoRefresh, setAutoRefresh] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const hydratedSessionRef = useRef(false)
+  const loadedIncidentsRef = useRef(false)
+  const incidentRequestSeqRef = useRef(0)
 
-  function signOut() {
-    sessionStorage.removeItem('reliai.accessToken')
+  const workbench = isWorkbenchPath(path)
+  const knownMonitoring = isKnownMonitoringPath(path)
+  const requestedIncident = parseIncidentId(path)
+  const invalidIncidentPath = workbench && path !== '/' && path !== '/incidents' && !requestedIncident
+  const canOperate = ['engineer', 'admin'].includes(role)
+
+  const navigate = useCallback((nextPath: string) => {
+    setMobileNavOpen(false)
+    if (nextPath === window.location.pathname) return
+    window.history.pushState({}, '', nextPath)
+    setPath(nextPath)
+    setError('')
+    setInfoNotice('')
+  }, [])
+
+  function handleInternalLink(event: MouseEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return
+    }
+    const anchor = (event.target as HTMLElement | null)?.closest('a')
+    if (!anchor) return
+    const href = anchor.getAttribute('href')
+    if (!href || !href.startsWith('/') || href.startsWith('//')) return
+    event.preventDefault()
+    navigate(href)
+  }
+
+  const signOut = useCallback(() => {
+    hydratedSessionRef.current = false
+    loadedIncidentsRef.current = false
+    incidentRequestSeqRef.current += 1
+    storeAccessToken('')
     sessionStorage.removeItem('reliai.incident')
     setToken('')
     setIncidents([])
@@ -112,15 +169,20 @@ export default function App() {
     setEvents([])
     setRecommendations([])
     setRole('')
-  }
+    setUserEmail('')
+    setAutoRefresh(false)
+    setInfoNotice('')
+  }, [])
 
   async function run(label: string, action: () => Promise<void>) {
     setError('')
+    setInfoNotice('')
     setBusy(label)
     try {
       await action()
     } catch (cause) {
-      if (token && cause instanceof RequestError && cause.status === 401) {
+      if (getAccessToken() && cause instanceof RequestError && cause.status === 401) {
+        await request<void>('/auth/logout', '', undefined, 'POST').catch(() => undefined)
         signOut()
         setError('Your session expired. Sign in again to reopen your investigation.')
       } else {
@@ -131,18 +193,31 @@ export default function App() {
     }
   }
 
-  async function loadIncidents(accessToken: string) {
-    setIncidents(await fetchIncidents(accessToken))
+  async function loadIncidents(accessToken = token) {
+    const seq = ++incidentRequestSeqRef.current
+    const activeToken = getAccessToken() || accessToken
+    const items = await fetchIncidents(activeToken)
+    if (seq === incidentRequestSeqRef.current) {
+      loadedIncidentsRef.current = true
+      setIncidents(items)
+    }
   }
 
-  async function openIncident(id: string) {
-    const [incident, details, timeline, reviews] = await fetchInvestigation(id, token)
+  async function openIncident(id: string, bearer = token) {
+    const seq = ++incidentRequestSeqRef.current
+    const activeToken = getAccessToken() || bearer
+    const [incident, details, timeline, reviews] = await fetchInvestigation(id, activeToken)
+    if (seq !== incidentRequestSeqRef.current) return
     setSelected(incident)
     setInvestigation(details)
     setEvents(timeline)
     setRecommendations(reviews)
     sessionStorage.setItem('reliai.incident', id)
     setIncidents((items) => [incident, ...items.filter((item) => item.id !== id)])
+    if (isWorkbenchPath(window.location.pathname) && window.location.pathname !== `/incidents/${id}`) {
+      window.history.pushState({}, '', `/incidents/${id}`)
+      setPath(`/incidents/${id}`)
+    }
   }
 
   function authenticate(event: FormEvent<HTMLFormElement>) {
@@ -155,45 +230,110 @@ export default function App() {
         setRegister(false)
       }
       const session = await request<{ access_token: string }>('/auth/login', '', credentials)
-      const profile = await request<{ role: string }>('/auth/me', session.access_token)
+      storeAccessToken(session.access_token)
+      const profile = await request<UserProfile>('/auth/me', session.access_token)
       setRole(profile.role)
+      setUserEmail(profile.email)
+      hydratedSessionRef.current = true
       if (workbench) await loadIncidents(session.access_token)
       if (requestedIncident) {
-        const [incident, details, timeline, reviews] = await fetchInvestigation(requestedIncident, session.access_token)
-        setSelected(incident)
-        setInvestigation(details)
-        setEvents(timeline)
-        setRecommendations(reviews)
+        try {
+          await openIncident(requestedIncident, session.access_token)
+        } catch (cause) {
+          if (cause instanceof RequestError && cause.status === 404) {
+            sessionStorage.removeItem('reliai.incident')
+            window.history.replaceState({}, '', '/incidents')
+            setPath('/incidents')
+            setInfoNotice('The requested incident no longer exists.')
+          } else {
+            throw cause
+          }
+        }
       }
-      sessionStorage.setItem('reliai.accessToken', session.access_token)
       setToken(session.access_token)
     })
   }
 
   useEffect(() => {
-    const savedToken = sessionStorage.getItem('reliai.accessToken')
-    const id = workbench && (requestedIncident || sessionStorage.getItem('reliai.incident'))
-    if (!savedToken) return
+    setTokenRefreshListener((nextToken) => setToken(nextToken))
+    setAuthExpiredListener(() => {
+      signOut()
+      setError('Your session expired. Sign in again to continue.')
+    })
+    const onPopState = () => setPath(window.location.pathname)
+    window.addEventListener('popstate', onPopState)
+    return () => {
+      setTokenRefreshListener(null)
+      setAuthExpiredListener(null)
+      window.removeEventListener('popstate', onPopState)
+    }
+  }, [signOut])
+
+  useEffect(() => {
+    if (getAccessToken()) return
+    let canceled = false
+    void refreshAccessToken().then((nextToken) => {
+      if (!canceled && nextToken) setToken(nextToken)
+    })
+    return () => { canceled = true }
+  }, [])
+
+  useEffect(() => {
+    const activeToken = getAccessToken() || token
+    if (!activeToken) return
+    const needsProfile = !hydratedSessionRef.current
+    const needsIncidents = workbench && !loadedIncidentsRef.current
+    const targetId = workbench && !invalidIncidentPath
+      ? (requestedIncident || (selected ? null : sessionStorage.getItem('reliai.incident')))
+      : null
+    if (!needsProfile && !needsIncidents && !targetId) return
 
     let canceled = false
     const restore = async () => {
-      setBusy('Restoring your investigation')
+      setBusy(needsProfile ? 'Restoring your investigation' : 'Loading incidents')
       try {
-        const [profile, items, [incident, details, timeline, reviews]] = await Promise.all([
-          request<{ role: string }>('/auth/me', savedToken),
-          workbench ? fetchIncidents(savedToken) : [],
-          id ? fetchInvestigation(id, savedToken) : [null, null, [], []] as const,
+        const [profile, items] = await Promise.all([
+          needsProfile ? request<UserProfile>('/auth/me', activeToken) : Promise.resolve(null),
+          needsIncidents ? fetchIncidents(activeToken) : Promise.resolve(null),
         ])
         if (canceled) return
-        setIncidents(items)
-        setRole(profile.role)
-        setSelected(incident)
-        setInvestigation(details)
-        setEvents([...timeline])
-        setRecommendations([...reviews])
+        if (profile) {
+          hydratedSessionRef.current = true
+          setRole(profile.role)
+          setUserEmail(profile.email)
+        }
+        if (items) {
+          loadedIncidentsRef.current = true
+          setIncidents(items)
+        }
+        if (targetId && selected?.id !== targetId) {
+          try {
+            const [incident, details, timeline, reviews] = await fetchInvestigation(targetId, activeToken)
+            if (canceled) return
+            setSelected(incident)
+            setInvestigation(details)
+            setEvents([...timeline])
+            setRecommendations([...reviews])
+            sessionStorage.setItem('reliai.incident', targetId)
+          } catch (cause) {
+            if (canceled) return
+            if (cause instanceof RequestError && cause.status === 404) {
+              sessionStorage.removeItem('reliai.incident')
+              if (requestedIncident) {
+                window.history.replaceState({}, '', '/incidents')
+                setPath('/incidents')
+              }
+              setInfoNotice('Previously opened incident was not found.')
+            } else {
+              throw cause
+            }
+          }
+        }
       } catch (cause) {
         if (canceled) return
-        if (cause instanceof RequestError && cause.status === 401) signOut()
+        if (cause instanceof RequestError && cause.status === 401) {
+          signOut()
+        }
         setError(cause instanceof Error ? cause.message : 'Could not restore the investigation')
       } finally {
         if (!canceled) setBusy('')
@@ -201,183 +341,175 @@ export default function App() {
     }
     void restore()
     return () => { canceled = true }
-  }, [])
+  }, [token, workbench, requestedIncident, invalidIncidentPath, selected, signOut])
 
-  const diagnosis = investigation?.diagnosis
-  const savedProvider = diagnosis?.is_mock ? 'mock' : diagnosis?.rca_mode === 'RCA_AI' ? 'live' : 'offline'
-  const automaticallyDetected = selected?.created_by_rule === 'order_service_http_5xx'
-    || selected?.created_by_rule === 'order_service_latency_p99'
-    || selected?.created_by_rule === 'order_service_db_query_latency'
-    || selected?.created_by_rule === 'order_service_db_pool_exhaustion'
-    || selected?.created_by_rule === 'user_service_db_query_latency'
-    || selected?.created_by_rule === 'order_service_redis_unavailable'
-    || selected?.created_by_rule === 'user_service_unavailable'
-    || selected?.created_by_rule === 'user_order_gateway_cascade'
-    || selected?.created_by_rule === 'order_service_memory_pressure'
-  const synthetic = selected?.created_by_rule === 'demo_s1_http_5xx'
-  const signOutButton = <Button variant="quiet" disabled={!!busy} onClick={() => void run('Signing out', async () => {
-    await request<void>('/auth/logout', token, undefined, 'POST')
-    signOut()
-  })}><LogOut size={16} aria-hidden="true" /> Sign out</Button>
-  const feedback = <>{error && <p className="notice notice-error" role="alert">{error}</p>}
-    {busy && <p className="notice notice-progress" role="status"><Activity size={15} aria-hidden="true" /> {busy}…</p>}</>
+  useEffect(() => {
+    if (!token || !workbench || !autoRefresh) return
+    const timer = window.setInterval(() => {
+      const currentToken = getAccessToken() || token
+      if (!currentToken) return
+      const seq = ++incidentRequestSeqRef.current
+      void fetchIncidents(currentToken)
+        .then((items) => {
+          if (seq === incidentRequestSeqRef.current) setIncidents(items)
+        })
+        .catch(() => undefined)
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [token, workbench, autoRefresh])
 
-  if (!token) return <main className="auth-layout">
-    <section className="auth-story" aria-label="About ReliAI">
-      <Wordmark />
-      <div className="auth-story-content">
-        <div className="auth-kicker"><Activity size={15} aria-hidden="true" /> Reliability observability</div>
-        <h1>From signal to<br /><span>root cause.</span></h1>
-        <p>Monitor service health, investigate incidents, and review diagnoses backed by linked evidence.</p>
-        <div className="signal-art" aria-hidden="true">
-          <svg viewBox="0 0 600 224" preserveAspectRatio="none">
-            <defs><linearGradient id="signal-fill" x2="0" y2="1">
-              <stop offset="0%" stopColor="#4f91ff" stopOpacity=".32" /><stop offset="100%" stopColor="#4f91ff" stopOpacity="0" />
-            </linearGradient></defs>
-            <path d="M0 153H112L142 130L177 151H230L261 80L286 151H341L362 137L396 151H452L480 106L502 151H600V224H0Z" fill="url(#signal-fill)" />
-            <path d="M0 153H112L142 130L177 151H230L261 80L286 151H341L362 137L396 151H452L480 106L502 151H600" fill="none" stroke="#609aff" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-            <circle cx="261" cy="80" r="6" fill="#73a9ff" /><circle cx="480" cy="106" r="4" fill="#5dd5ad" />
-          </svg>
+  const currentSection = allNavItems.find(({ href }) => path.startsWith(href))?.label
+    ?? (workbench ? 'Incidents' : 'Not found')
+
+  const feedback = (
+    <>
+      {error && (
+        <div className="notice notice-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="notice-dismiss" aria-label="Dismiss error" onClick={() => setError('')}>
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
-      </div>
-      <span className="auth-foot"><Waypoints size={16} aria-hidden="true" /> Service health · Incident response · Evidence</span>
-    </section>
-    <section className="auth-side" aria-labelledby="auth-title">
-      <div className="auth-form">
-        <div className="auth-lock"><Activity size={23} aria-hidden="true" /></div>
-        <h2 id="auth-title">{register ? 'Create a local account' : 'Sign in to ReliAI'}</h2>
-        <p>{register ? 'Create an account for this local workspace.' : 'Use your account to open the operations workspace.'}</p>
-        {feedback}
-        <form onSubmit={authenticate}>
-          <label>Email <input name="email" type="email" autoComplete="username" placeholder="you@example.com" required /></label>
-          <label>Password <input name="password" type="password" minLength={8} placeholder="Enter your password"
-            autoComplete={register ? 'new-password' : 'current-password'} required /></label>
-          <Button variant="primary" disabled={!!busy} type="submit">{register ? 'Create account' : 'Sign in'}<ArrowRight size={17} aria-hidden="true" /></Button>
-        </form>
-        <Button className="auth-switch" variant="quiet" disabled={!!busy} onClick={() => setRegister(!register)}>
-          {register ? 'Use an existing account' : 'Create a local account'}
-        </Button>
-      </div>
-    </section>
-  </main>
+      )}
+      {infoNotice && (
+        <div className="notice notice-success" role="status">
+          <span>{infoNotice}</span>
+          <button type="button" className="notice-dismiss" aria-label="Dismiss notice" onClick={() => setInfoNotice('')}>
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {busy && (
+        <p className="notice notice-progress" role="status">
+          <Activity size={15} aria-hidden="true" /> {busy}…
+        </p>
+      )}
+    </>
+  )
 
-  return <div className="app-shell">
-    <a className="skip-link" href="#main-content">Skip to content</a>
-    <aside className="sidebar">
-      <a className="sidebar-brand" href="/dashboard" aria-label="ReliAI dashboard"><Wordmark /></a>
-      <nav className="navigation" aria-label="ReliAI">
-        <span className="nav-group">Operations</span>
-        {navigation.map(({ href, label, icon: Icon }) => {
-          const active = href === '/incidents' ? workbench : path === href || path.startsWith(href + '/')
-          return <a key={href} href={href} aria-current={active ? 'page' : undefined}>
-            <Icon size={18} aria-hidden="true" /><span>{label}</span>
-          </a>
-        })}
-      </nav>
-      <div className="sidebar-footer">{signOutButton}</div>
-    </aside>
-    <div className="app-main">
-      <header className="workspace-bar"><span><span className="workspace-icon"><Waypoints size={17} aria-hidden="true" /></span> Operations workspace</span>
-        <Pill>Local demo</Pill>
-      </header>
-      <main id="main-content" className="main-content">
-        {feedback}
-        {!workbench ? <Monitoring token={token} path={path} /> : <>
-          <PageHeading section="Incidents" title={selected?.title ?? 'Incidents'}
-            description={selected?.description || 'Review detected incidents and inspect their linked signals.'}
-            action={selected && selected.status !== 'RESOLVED' ? (
-              <Button disabled={!!busy} onClick={() => void run('Resolving incident', async () => {
-                await request<Incident>(`/incidents/${selected.id}`, token, { status: 'RESOLVED' }, 'PATCH')
-                await openIncident(selected.id)
-              })}>Resolve incident</Button>
-            ) : undefined} />
-          {selected && <div className="incident-meta">
-            <Status state={selected.severity} /><Status state={selected.status} />
-            {automaticallyDetected && <Pill>Collected signals</Pill>}
-            {synthetic && <Pill tone="blue">Synthetic sample</Pill>}
-            <span><Clock3 size={14} aria-hidden="true" /> <time dateTime={selected.detected_at}>{timeLabel(selected.detected_at)}</time></span>
-          </div>}
-          <div className="workspace">
-            <section className="panel incident-index" aria-labelledby="incident-index-title">
-              <div className="panel-heading"><h2 id="incident-index-title">Investigations</h2>
-                <Button variant="quiet" className="icon-button" aria-label="Refresh list" title="Refresh list" disabled={!!busy}
-                  onClick={() => void run('Refreshing investigations', () => loadIncidents(token))}><RefreshCw size={16} aria-hidden="true" /></Button>
-              </div>
-              <Button className="create-sample" disabled={!!busy} onClick={() => void run('Creating sample', async () => {
-                const sample = await request<{ id: string }>('/demo/incidents', token, {})
-                await openIncident(sample.id)
-              })}><Plus size={16} aria-hidden="true" /> Create S1 sample</Button>
-              {busy && !incidents.length ? <Skeleton label="Loading incidents" /> : <ul className="incidents">
-                {incidents.map((incident) => <li key={incident.id}>
-                  <button disabled={!!busy} aria-current={selected?.id === incident.id}
-                    onClick={() => void run('Loading incident', () => openIncident(incident.id))}>
-                    <strong>{incident.title}</strong><span><Status state={incident.status} /><code>{incident.id.slice(0, 8)}</code></span>
-                  </button>
-                </li>)}
-              </ul>}
-            </section>
-            {selected && investigation ? <article className="investigation-grid">
-              <div className="investigation-main">
-                <EvidenceViewer items={investigation.evidence} linkedPolling={investigation.latest_poll_at && <>
-                  {investigation.linked_poll_count} linked polls · Latest {timeLabel(investigation.latest_poll_at)}
-                </>} />
-                {diagnosis ? <RcaPanel diagnosis={diagnosis} provider={providerLabels[savedProvider]} />
-                  : (automaticallyDetected || synthetic) && <Panel className="rca-panel">
-                    <div className="panel-heading"><div><h2>Root cause analysis</h2><p>Choose a mode to analyze the linked evidence.</p></div><Pill tone="amber">Pending</Pill></div>
-                    <div className="pending-controls">
-                      <label className="provider">Diagnosis mode
-                        <select value={provider} disabled={!!busy} onChange={(event) => setProvider(event.target.value as ProviderMode)}>
-                          {Object.entries(providerLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
-                        </select>
-                      </label>
-                      <Button variant="primary" disabled={!!busy} onClick={() => void run('Running analysis', async () => {
-                        await request<Diagnosis>(`/demo/incidents/${selected.id}/analysis`, token, { mode: provider })
-                        await openIncident(selected.id)
-                      })}>{provider === 'offline' ? 'Run baseline analysis' : `Run ${providerLabels[provider].toLowerCase()} analysis`}</Button>
-                    </div>
-                  </Panel>}
-                {!!recommendations.length && <Panel>
-                  <div className="panel-heading"><h2>Remediation review</h2></div>
-                  <ul className="recommendations">{recommendations.map((item) => <li key={item.id}>
-                    <div className="recommendation-heading"><strong>{item.action}</strong><Status state={item.status} /></div>
-                    <p>{item.reason}</p>
-                    <small>{item.risk} risk{item.reviewed_at && ` · ${timeLabel(item.reviewed_at)}`}</small>
-                    {item.status === 'PENDING' && ['engineer', 'admin'].includes(role) && (
-                      <div className="provider">{(['approve', 'reject'] as const).map((decision) => (
-                        <Button key={decision} disabled={!!busy} onClick={() => void run('Saving review', async () => {
-                          await request<Recommendation>(`/remediation/${item.id}/${decision}`, token, {})
-                          await openIncident(selected.id)
-                        })}>{decision === 'approve' ? 'Approve' : 'Reject'}</Button>
-                      ))}</div>)}
-                  </li>)}</ul>
-                </Panel>}
-              </div>
-              <Panel className="timeline-panel">
-                <div className="panel-heading"><div><h2>Incident timeline</h2><p>{events.length} {events.length === 1 ? 'recorded event' : 'recorded events'}</p></div><History size={19} aria-hidden="true" /></div>
-                {events.length ? <ol className="timeline">{events.map((event) => <li key={event.id}>
-                  <time dateTime={event.occurred_at}>{timeLabel(event.occurred_at)}</time>
-                  <strong>{event.message || event.event_type?.replace(/_/g, ' ') || 'Incident activity'}</strong>
-                  <small>{event.actor}</small>
-                </li>)}</ol> : <Empty icon={History}>No recorded activity.</Empty>}
-                <form className="comment-form" onSubmit={(event) => {
-                  event.preventDefault()
-                  const form = event.currentTarget
-                  const comment = new FormData(form).get('comment')
-                  void run('Saving comment', async () => {
-                    await request<Incident>(`/incidents/${selected.id}`, token, { comment }, 'PATCH')
-                    form.reset()
-                    await openIncident(selected.id)
-                  })
-                }}>
-                  <label>Comment <input name="comment" placeholder="Add an investigation note" required maxLength={2000} /></label>
-                  <Button disabled={!!busy} type="submit">Add comment</Button>
-                </form>
-              </Panel>
-            </article> : <Panel className="incident-empty">{busy ? <Skeleton label="Loading investigation" /> :
-              <Empty icon={CircleAlert}><h2>Incident investigation</h2><p>Select an incident to review its evidence and timeline.</p></Empty>}</Panel>}
+  if (!token) {
+    return (
+      <AuthScreen
+        register={register}
+        busy={busy}
+        feedback={feedback}
+        onToggleRegister={() => setRegister((prev) => !prev)}
+        onSubmit={authenticate}
+      />
+    )
+  }
+
+  return (
+    <div className="app-shell" onClick={handleInternalLink}>
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
+        <a className="sidebar-brand" href="/dashboard" aria-label="ReliAI dashboard">
+          <Wordmark />
+        </a>
+        <nav className="navigation" aria-label="ReliAI">
+          {navGroups.map(({ group, items }) => (
+            <div className="nav-section" key={group}>
+              <span className="nav-group">{group}</span>
+              {items.map(({ href, label, icon: Icon }) => {
+                const active = href === '/incidents' ? workbench : path === href || path.startsWith(href + '/')
+                return (
+                  <a key={href} href={href} aria-current={active ? 'page' : undefined}>
+                    <Icon size={17} aria-hidden="true" />
+                    <span>{label}</span>
+                  </a>
+                )
+              })}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          {userEmail && (
+            <div className="sidebar-account">
+              <span className="sidebar-email" title={userEmail}>{userEmail}</span>
+              <Pill tone={canOperate ? 'blue' : 'neutral'}>{role || 'user'}</Pill>
+            </div>
+          )}
+          <Button
+            variant="quiet"
+            onClick={() => void run('Signing out', async () => {
+              await request<void>('/auth/logout', getAccessToken() || token, undefined, 'POST').catch(() => undefined)
+              signOut()
+            })}
+          >
+            <LogOut size={16} aria-hidden="true" /> Sign out
+          </Button>
+        </div>
+      </aside>
+
+      <div className="app-main">
+        <header className="workspace-bar">
+          <div className="workspace-title">
+            <Button
+              type="button"
+              variant="quiet"
+              className="icon-button mobile-nav-toggle"
+              aria-label="Toggle navigation"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen((open) => !open)}
+            >
+              {mobileNavOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+            </Button>
+            <span className="workspace-label">
+              <span className="workspace-icon"><Waypoints size={16} aria-hidden="true" /></span>
+              Operations workspace
+            </span>
           </div>
-        </>}
-      </main>
+          <div className="workspace-meta">
+            <Pill tone="blue">{currentSection}</Pill>
+            {userEmail && <span className="workspace-user">{userEmail} · <code>{role || 'user'}</code></span>}
+            <Pill>Local demo</Pill>
+          </div>
+        </header>
+
+        <main id="main-content" className="main-content">
+          {feedback}
+          {invalidIncidentPath || (!workbench && !knownMonitoring) ? (
+            <Panel className="incident-empty">
+              <Empty>
+                <p>Page not found: <code>{path}</code></p>
+                <a className="inline-link" href="/incidents">Return to Incidents</a>
+              </Empty>
+            </Panel>
+          ) : !workbench ? (
+            <MonitoringPages token={token} path={path} />
+          ) : (
+            <IncidentWorkbench
+              token={token}
+              busy={busy}
+              canOperate={canOperate}
+              incidents={incidents}
+              selected={selected}
+              investigation={investigation}
+              events={events}
+              recommendations={recommendations}
+              autoRefresh={autoRefresh}
+              setAutoRefresh={setAutoRefresh}
+              onRun={run}
+              onLoadIncidents={() => loadIncidents(token)}
+              onOpenIncident={(id) => openIncident(id, token)}
+              onAfterDelete={(deletedId) => {
+                incidentRequestSeqRef.current += 1
+                setIncidents((items) => items.filter((item) => item.id !== deletedId))
+                setSelected(null)
+                setInvestigation(null)
+                setEvents([])
+                setRecommendations([])
+                sessionStorage.removeItem('reliai.incident')
+                if (window.location.pathname.startsWith('/incidents/')) {
+                  window.history.replaceState({}, '', '/incidents')
+                  setPath('/incidents')
+                }
+              }}
+              onNotify={(msg) => setInfoNotice(msg)}
+            />
+          )}
+        </main>
+      </div>
     </div>
-  </div>
+  )
 }

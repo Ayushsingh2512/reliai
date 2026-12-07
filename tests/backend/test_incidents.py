@@ -67,6 +67,34 @@ async def test_viewer_cannot_delete_incident(
     assert response.status_code == 403
 
 
+async def test_viewer_can_comment_but_cannot_mutate_status_or_severity_via_patch(
+    client: AsyncClient, engineer_headers: dict[str, str], viewer_headers: dict[str, str]
+) -> None:
+    incident = await _create_incident(client, engineer_headers)
+
+    denied_status = await client.patch(
+        f"{INCIDENTS_URL}/{incident['id']}",
+        json={"status": "RESOLVED"},
+        headers=viewer_headers,
+    )
+    assert denied_status.status_code == 403
+
+    denied_severity = await client.patch(
+        f"{INCIDENTS_URL}/{incident['id']}",
+        json={"severity": "CRITICAL"},
+        headers=viewer_headers,
+    )
+    assert denied_severity.status_code == 403
+
+    comment = await client.patch(
+        f"{INCIDENTS_URL}/{incident['id']}",
+        json={"comment": "Viewer investigation note"},
+        headers=viewer_headers,
+    )
+    assert comment.status_code == 200
+    assert comment.json()["status"] == "OPEN"
+
+
 # --- CREATE TESTS ---
 
 

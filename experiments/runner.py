@@ -22,7 +22,8 @@ DETECTION_MODES = ("THRESHOLD_ONLY", "HYBRID_CORRELATION")
 RCA_MODES = ("RCA_BASELINE", "RCA_AI", "RCA_AI_NO_EVIDENCE", "RCA_AI_NO_GRAPH", "RCA_AGENT")
 BUILT_SERVICES = ("backend", "user-service", "order-service", "api-gateway")
 PORT_VARIABLES = ("API", "WORKBENCH", "GATEWAY", "ORDER", "PROMETHEUS")
-DOCKER = ("docker", "--context", "desktop-linux")
+DOCKER_CONTEXT = os.getenv("RELIAI_DOCKER_CONTEXT", "").strip()
+DOCKER = ("docker", "--context", DOCKER_CONTEXT) if DOCKER_CONTEXT else ("docker",)
 
 
 def source_fingerprint() -> str:
@@ -194,10 +195,12 @@ def run_trial(
         report["status"] = "failed"
         report["failure"] = [str(exc)]
     finally:
+        cleanup_cmd = "down" if getattr(args, "cleanup_volumes", False) else "stop"
+        cleanup_args = (*command, cleanup_cmd, "-v", "--remove-orphans") if cleanup_cmd == "down" else (*command, "stop")
         try:
-            stop = subprocess.run((*command, "stop"), cwd=ROOT, env=env, timeout=90, check=False, stdout=sys.stderr)
+            stop = subprocess.run(cleanup_args, cwd=ROOT, env=env, timeout=90, check=False, stdout=sys.stderr)
             if stop.returncode:
-                report["cleanup"] = f"Compose stop exited with {stop.returncode}"
+                report["cleanup"] = f"Compose {cleanup_cmd} exited with {stop.returncode}"
         except (OSError, subprocess.SubprocessError) as exc:
             report["cleanup"] = type(exc).__name__
         report["finished_at"] = datetime.now(UTC).isoformat()
@@ -228,6 +231,7 @@ def main() -> None:
     parser.add_argument("--startup-timeout", type=int, default=420)
     parser.add_argument("--formal", action="store_true", help="Run the formal detectors through a fixed fault window")
     parser.add_argument("--resume", action="store_true", help="Resume a matching results file")
+    parser.add_argument("--cleanup-volumes", action="store_true", help="Remove trial containers and volumes after each trial")
     args = parser.parse_args()
     args.image_ids = {
         service: subprocess.check_output(

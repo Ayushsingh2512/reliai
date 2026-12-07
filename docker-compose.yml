@@ -3,7 +3,9 @@ x-reliai-jobs: &reliai-jobs
   init: true
   profiles: ["jobs"]
   env_file:
-    - ${RELIAI_VERIFY_ENV_FILE:-.env.example}
+    - .env.example
+    - path: ${RELIAI_VERIFY_ENV_FILE:-.env}
+      required: false
   environment:
     DATABASE_URL: postgresql+asyncpg://reliai:password@postgres:5432/reliai
     REDIS_URL: redis://redis:6379/0
@@ -12,7 +14,7 @@ x-reliai-jobs: &reliai-jobs
     CELERY_SIGNAL_COLLECTION: ${RELIAI_CELERY_SIGNAL_COLLECTION:-false}
     DEMO_ENABLED: ${DEMO_ENABLED:-false}
     AUTOMATIC_DETECTION_ENABLED: ${AUTOMATIC_DETECTION_ENABLED:-false}
-    DETECTION_MODE: ${RELIAI_VERIFY_DETECTION_MODE:-THRESHOLD_ONLY}
+    DETECTION_MODE: ${RELIAI_VERIFY_DETECTION_MODE:-${DETECTION_MODE:-THRESHOLD_ONLY}}
     FORMAL_DETECTION_STUDY: ${RELIAI_VERIFY_FORMAL_DETECTION:-false}
     ORDER_SERVICE_URL: http://order-service:8000
     USER_SERVICE_URL: http://user-service:8000
@@ -42,7 +44,7 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: reliai
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -55,7 +57,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -65,15 +67,16 @@ services:
       retries: 5
 
   backend:
+    image: ${COMPOSE_PROJECT_NAME:-reliai}-backend
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - ./backend:/app
       - ./.env:/app/.env
-      - ./scripts/seed_topology.py:/scripts/seed_topology.py:ro
+      - ./scripts:/scripts:ro
       - ./experiments/results:/experiment-results:ro
     environment:
       - DATABASE_URL=postgresql+asyncpg://reliai:password@postgres:5432/reliai
@@ -101,14 +104,26 @@ services:
         condition: service_healthy
       order-service:
         condition: service_started
-    command: sh -c "alembic upgrade head && python /scripts/seed_topology.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8000), 5); s.sendall(b'GET /health/db HTTP/1.0\\r\\n\\r\\n'); raise SystemExit(0 if b' 200 ' in s.makefile('rb').readline(128) else 1)"]
+      interval: 10s
+      timeout: 8s
+      retries: 15
+      start_period: 60s
+    command: sh -c "alembic upgrade head && python /scripts/seed_topology.py && python /scripts/create_user.py --bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   frontend:
     build:
       context: .
       dockerfile: docker/frontend.Dockerfile
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     volumes:
       - ./frontend:/app
       - /app/node_modules
@@ -120,10 +135,12 @@ services:
 
   api-gateway:
     build:
-      context: ./demo-services/api-gateway
-      dockerfile: ../../docker/demo.Dockerfile
+      context: ./demo-services
+      dockerfile: ../docker/demo.Dockerfile
+      args:
+        SERVICE_DIR: api-gateway
     ports:
-      - "8080:8000"
+      - "127.0.0.1:8080:8000"
     volumes:
       - ./demo-services/api-gateway:/app
       - ./demo-services/shared:/app/shared
@@ -138,10 +155,12 @@ services:
 
   user-service:
     build:
-      context: ./demo-services/user-service
-      dockerfile: ../../docker/demo.Dockerfile
+      context: ./demo-services
+      dockerfile: ../docker/demo.Dockerfile
+      args:
+        SERVICE_DIR: user-service
     ports:
-      - "8081:8000"
+      - "127.0.0.1:8081:8000"
     volumes:
       - ./demo-services/user-service:/app
       - ./demo-services/shared:/app/shared
@@ -160,7 +179,7 @@ services:
       context: ./demo-services/order-service
       dockerfile: Dockerfile
     ports:
-      - "8082:8000"
+      - "127.0.0.1:8082:8000"
     volumes:
       - ./demo-services/order-service:/app
     environment:
@@ -172,6 +191,8 @@ services:
       - CHAOS_TOKEN=${CHAOS_TOKEN:-dev-chaos-token}
       - METRICS_WINDOW_SECONDS=60
       - LOG_BUFFER_SIZE=1000
+      - RELIAI_LOG_INGEST_URL=http://backend:8000/ingest/v1/logs
+      - INGEST_API_KEY=${INGEST_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -192,7 +213,7 @@ services:
   prometheus:
     image: prom/prometheus:latest
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
 
@@ -201,9 +222,6 @@ services:
     init: true
     environment:
       INGEST_API_KEY: ${INGEST_API_KEY:-}
-    ports:
-      - "4317:4317"
-      - "4318:4318"
     volumes:
       - ./observability/otel-collector/otel-collector-config.yml:/etc/otelcol-contrib/config.yaml
     command: ["--config=/etc/otelcol-contrib/config.yaml"]

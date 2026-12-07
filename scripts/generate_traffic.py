@@ -9,6 +9,7 @@ Examples:
 """
 
 import argparse
+from collections import deque
 import json
 import random
 import time
@@ -43,7 +44,7 @@ def main() -> int:
     rng = random.Random(args.seed)
     interval = 1.0 / args.rate
     deadline = time.monotonic() + args.duration if args.duration > 0 else None
-    known_ids = list(SAMPLE_ORDER_IDS)
+    known_ids = deque(SAMPLE_ORDER_IDS, maxlen=200)
     sent = ok = failed = 0
 
     print(
@@ -76,7 +77,7 @@ def main() -> int:
                         if response.status_code == 201:
                             known_ids.append(response.json()["id"])
                     elif roll < 0.55:
-                        response = client.get(f"/orders/{rng.choice(known_ids)}")
+                        response = client.get(f"/orders/{rng.choice(list(known_ids))}")
                     else:
                         response = client.get("/orders")
                     sent += 1

@@ -432,3 +432,7 @@ def test_chaos_auto_expires(client: TestClient, chaos_headers: dict[str, str]) -
     status = client.get("/chaos", headers=chaos_headers).json()
     assert status["active"] is False
     assert status["mode"] is None
+
+
+def test_create_order_rejects_unsafe_user_id_characters(client: TestClient) -> None:
+    assert client.post("/orders", json=_order_payload(user_id="../metrics")).status_code == 422

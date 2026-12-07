@@ -1,7 +1,10 @@
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
@@ -23,6 +26,17 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "dev-secret-do-not-use-in-production"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    registration_enabled: bool = True
+    cors_origins: list[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:15173",
+        "http://127.0.0.1:15173",
+    ]
+    bootstrap_admin_email: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_engineer_email: str = ""
+    bootstrap_engineer_password: str = ""
     
     # Timing variables from ADR-014
     detection_interval: int = 10
@@ -55,13 +69,17 @@ class Settings(BaseSettings):
     
     # LLM Provider (ADR-005)
     llm_provider: str = "gemini"
-    llm_model: str = "gemini-2.0-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_api_key: str = ""
+    llm_base_url: str = ""
     llm_timeout_seconds: int = 30
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
     rca_agent_max_tool_calls: int = Field(default=5, ge=0, le=5)
     rca_agent_max_iterations: int = Field(default=6, ge=1, le=20)
     ai_mock_mode: bool = False
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(str(_ROOT_ENV), ".env"), env_file_encoding="utf-8", extra="ignore"
+    )
 
 settings = Settings()
