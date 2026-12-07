@@ -9,22 +9,54 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
-from app.api.routers.demo import find_diagnosis
 from app.core.diagnosis_provider import ProviderMode
+from app.core.rca_service import (
+    Diagnosis,
+    DiagnosisRequest,
+    analyse_incident,
+    find_diagnosis,
+)
 from app.database import get_db
 from app.models.incident import Incident
 from app.models.rca import RCAResult
+from app.models.user import User, UserRole
 
 router = APIRouter(prefix="/analysis", tags=["analysis"], dependencies=[Depends(get_current_active_user)])
 Database = Annotated[AsyncSession, Depends(get_db)]
 
 
+def _require_operator_for_live(mode: ProviderMode, user: User) -> None:
+    if mode is ProviderMode.LIVE and user.role not in {UserRole.ADMIN.value, UserRole.ENGINEER.value}:
+        raise HTTPException(
+            status_code=403,
+            detail="Engineer or admin role required for live AI diagnosis",
+        )
+
+
+@router.post("/{incident_id}", response_model=Diagnosis)
+async def run_analysis(
+    incident_id: UUID,
+    db: Database,
+    user: Annotated[User, Depends(get_current_active_user)],
+    request: DiagnosisRequest | None = None,
+) -> Diagnosis:
+    mode = request.mode if request else ProviderMode.OFFLINE
+    _require_operator_for_live(mode, user)
+    return await analyse_incident(incident_id, db, request)
+
+
 @router.post("/{incident_id}/trigger", status_code=202)
-async def queue_diagnosis(incident_id: UUID, db: Database, mode: ProviderMode = ProviderMode.OFFLINE) -> dict[str, str]:
-    from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
+async def queue_diagnosis(
+    incident_id: UUID,
+    db: Database,
+    user: Annotated[User, Depends(get_current_active_user)],
+    mode: ProviderMode = ProviderMode.OFFLINE,
+) -> dict[str, str]:
+    from kombu.exceptions import OperationalError
 
     from app.tasks import celery_app
 
+    _require_operator_for_live(mode, user)
     if not await db.scalar(select(Incident.id).where(Incident.id == incident_id)):
         raise HTTPException(status_code=404, detail="Incident not found")
     try:

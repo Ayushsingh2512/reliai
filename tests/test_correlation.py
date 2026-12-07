@@ -23,3 +23,12 @@ def test_correlation_requires_a_violating_path_and_weights_critical_edges():
     assert cluster == {order, gateway}
     assert critical
     assert score_correlation(.75, len(cluster), 5, 1, critical) == pytest.approx(.5866666667)
+
+
+def test_correlation_guards_zero_services_and_non_finite_readings():
+    assert score_correlation(0.75, 1, 0, 1, True) == pytest.approx(0.7666666667)
+    assert not is_anomalous(float("nan"), [0.01] * 10)
+    assert not is_anomalous(float("inf"), [0.01] * 10)
+    # Zero-variance steady zero baseline ignores tiny rounding/1-request blips below 1%
+    assert not is_anomalous(0.001, [0.0] * 10)
+    assert is_anomalous(0.05, [0.0] * 10)

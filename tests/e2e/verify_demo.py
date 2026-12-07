@@ -73,11 +73,14 @@ def verify_sample(page: Page, api: str, restart: Callable[[], None]) -> None:
     incident_id = created.value.json()["id"]
     expect(page.get_by_role("heading", name=SAMPLE_TITLE)).to_be_visible()
 
-    with page.expect_response(lambda response: response.url.endswith("/analysis")) as run:
+    with page.expect_response(
+        lambda response: response.request.method == "POST"
+        and (response.url.endswith("/analysis") or response.url.endswith(f"/analysis/{incident_id}"))
+    ) as run:
         page.get_by_role("button", name="Run baseline analysis").click()
     assert run.value.ok, run.value.text()
     diagnosis = run.value.json()
-    expect(page.get_by_text("CODE_ERROR", exact=True)).to_be_visible()
+    expect(page.get_by_text("CODE ERROR", exact=True)).to_be_visible()
     saved_citations = citations(page)
     assert len(saved_citations) == 2, saved_citations
 
@@ -92,15 +95,25 @@ def verify_sample(page: Page, api: str, restart: Callable[[], None]) -> None:
     eventually(healthy, timeout=180)
     analysis_posts: list[str] = []
     page.on("request", lambda request: analysis_posts.append(request.url)
-            if request.method == "POST" and request.url.endswith("/analysis") else None)
+            if request.method == "POST" and request.url.endswith(f"/analysis/{incident_id}") else None)
     with page.expect_response(lambda response: response.url.endswith(f"{incident_id}/investigation")) as restored:
         page.reload()
     assert restored.value.json()["diagnosis"] == diagnosis
-    expect(page.get_by_text("CODE_ERROR", exact=True)).to_be_visible()
+    expect(page.get_by_text("CODE ERROR", exact=True)).to_be_visible()
     assert citations(page) == saved_citations
     assert not analysis_posts, analysis_posts
     print(f"S1 incident {incident_id}; persisted evidence {', '.join(saved_citations)}; "
           f"offline analysis {diagnosis['analysis_duration_ms']} ms", flush=True)
+
+
+def sign_in_engineer(page: Page, email: str, password: str) -> None:
+    page.get_by_role("button", name="Sign out").click()
+    page.get_by_label("Email").fill(email)
+    page.get_by_label("Password").fill(password)
+    with page.expect_response(lambda response: response.url.endswith("/auth/login"), timeout=120_000) as logged_in:
+        page.get_by_role("button", name="Sign in", exact=True).click()
+    assert logged_in.value.ok, logged_in.value.status
+    expect(page.get_by_role("heading", name="Investigations")).to_be_visible()
 
 
 def verify_detection(page: Page, api: str, gateway: str, order: str, token: str) -> None:
@@ -177,17 +190,17 @@ def verify_detection(page: Page, api: str, gateway: str, order: str, token: str)
         expect(latest).to_be_visible()
         expect(latest.locator("time")).to_have_attribute("datetime", third["latest_poll_at"] + "Z")
         page.get_by_role("button", name="Run baseline analysis").click()
-        expect(page.get_by_text("CODE_ERROR", exact=True)).to_be_visible()
+        expect(page.get_by_text("CODE ERROR", exact=True)).to_be_visible()
         assert citations(page) == [item["id"] for item in second["evidence"]]
 
         # Clear the injector before resolving so no new requests hit the fault.
         assert page.request.delete(f"{order}/chaos", headers=chaos).ok
         page.get_by_role("button", name="Resolve incident").click()
-        expect(page.locator(".metadata").get_by_text("RESOLVED", exact=True)).to_be_visible()
+        expect(page.locator(".incident-meta").get_by_text("resolved", exact=True)).to_be_visible()
         resolved = get(f"/incidents/{incident_id}")["resolved_at"]
         assert resolved
         page.reload()
-        expect(page.locator(".metadata").get_by_text("RESOLVED", exact=True)).to_be_visible()
+        expect(page.locator(".incident-meta").get_by_text("resolved", exact=True)).to_be_visible()
         assert get(f"/incidents/{incident_id}")["resolved_at"] == resolved
         print(f"Detection incident {incident_id}; 0/1/1 incidents across three violating polls; "
               f"latest {third['latest_poll_at']}Z; resolved {resolved}Z; "
@@ -221,7 +234,7 @@ def verify_monitoring(page: Page, gateway: str) -> None:
     expect(page.get_by_role("heading", name="SLO compliance")).to_be_visible()
     expect(page.get_by_role("columnheader", name="Observed windows")).to_be_visible()
 
-    navigation.get_by_role("link", name="Diagnoses", exact=True).click()
+    navigation.get_by_role("link", name="AI Analysis", exact=True).click()
     expect(page.get_by_role("heading", name="Saved diagnoses")).to_be_visible()
     expect(page.get_by_role("alert")).to_have_count(0)
     navigation.get_by_role("link", name="Experiments", exact=True).click()
@@ -254,7 +267,9 @@ def main() -> None:
     args = parser.parse_args()
     expect.set_options(timeout=60_000)
     env_file = os.getenv("RELIAI_VERIFY_ENV_FILE", ".env.example")
-    compose = ["docker", "--context", "desktop-linux", "compose", "--env-file", env_file, "-f", "docker-compose.yml",
+    docker_context = os.getenv("RELIAI_DOCKER_CONTEXT", "").strip()
+    docker_bin = ["docker", "--context", docker_context] if docker_context else ["docker"]
+    compose = [*docker_bin, "compose", "--env-file", env_file, "-f", "docker-compose.yml",
                "-f", "docker-compose.verify.yml", "-p", args.project]
 
     def restart_backend() -> None:
@@ -270,6 +285,11 @@ def main() -> None:
         if args.flow in ("both", "sample"):
             verify_sample(page, api, restart_backend)
         if args.flow in ("both", "detection"):
+            sign_in_engineer(
+                page,
+                os.getenv("RELIAI_ENGINEER_EMAIL", "engineer@reliai.local"),
+                os.getenv("RELIAI_ENGINEER_PASSWORD", "EngineerLocal123!"),
+            )
             verify_detection(page, api, verification_url("GATEWAY", 18080),
                              verification_url("ORDER", 18082), "reliai-local-verification")
         if args.flow == "monitoring":

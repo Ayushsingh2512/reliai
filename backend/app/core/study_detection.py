@@ -126,7 +126,7 @@ def metric_value(snapshot: MetricSnapshot, metric: str) -> float | None:
         value = (snapshot.metric_labels or {}).get(metric, 1 if snapshot.collection_status == "ok" else None)
     else:
         value = (snapshot.metric_labels or {}).get(metric)
-    return float(value) if isinstance(value, (int, float)) and isfinite(value) else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) else None
 
 
 def hybrid_signals(
@@ -218,7 +218,7 @@ async def correlate_study_alerts(
                 metric_labels={"source_snapshot_id": str(snapshot.id)},
             ))
         db.add(IncidentEvent(
-            incident_id=incident.id, event_type="DETECTED", actor="system", occurred_at=at.replace(tzinfo=UTC),
-            message=incident.title,
+            incident_id=incident.id, event_type="DETECTED", message=incident.title,
+            actor="system", occurred_at=at.replace(tzinfo=UTC),
             event_metadata={"services": names, "critical_dependency": critical, "contributing_signals": evidence},
         ))

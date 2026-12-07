@@ -181,13 +181,24 @@ async def update_incident(
     """
     Update mutable incident fields.
 
+    Comments may be posted by any authenticated user. Modifying status,
+    severity, or description is restricted to engineers and admins.
     Moving an incident to RESOLVED stamps ``resolved_at``; any other status
     clears it so reopened incidents do not keep a stale resolution time.
     """
+    updates = incident_in.model_dump(exclude_unset=True)
+    privileged_fields = {"description", "severity", "status"}
+    if privileged_fields.intersection(updates) and user.role not in {
+        UserRole.ADMIN.value,
+        UserRole.ENGINEER.value,
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not enough privileges",
+        )
     incident = await db.scalar(select(Incident).where(Incident.id == incident_id).with_for_update())
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
-    updates = incident_in.model_dump(exclude_unset=True)
 
     if "description" in updates:
         incident.description = updates["description"]

@@ -110,3 +110,13 @@ async def test_agent_respects_independent_read_and_iteration_limits():
         await run_study_rca(StudyRcaMode.AGENT, alert, evidence, generate, max_tool_calls=0)
     with pytest.raises(ProviderUnavailable, match="iteration budget"):
         await run_study_rca(StudyRcaMode.AGENT, alert, evidence, generate, max_iterations=1)
+
+
+def test_rule_baseline_detects_generic_http_500_log_without_crash_marker():
+    alert, _ = context()
+    log_item = Evidence(id=uuid4(), kind="Log", service="order-service", observation="POST /orders returned HTTP 500")
+    result = baseline_diagnosis(alert, [log_item])
+    assert result.matched_rule == "R7"
+    assert result.failure_type == "CODE_ERROR"
+    assert result.affected_component == "order-service"
+    assert result.citation_ids == [log_item.id]

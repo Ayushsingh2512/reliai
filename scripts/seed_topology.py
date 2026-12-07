@@ -17,11 +17,11 @@ BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select
 
-from app.core.topology.graph_builder import build_demo_topology  # noqa: E402
-from app.database import AsyncSessionLocal, engine  # noqa: E402
-from app.models.topology import Service, ServiceDependency  # noqa: E402
+from app.core.topology.graph_builder import build_demo_topology
+from app.database import AsyncSessionLocal, engine
+from app.models.topology import Service, ServiceDependency
 
 
 async def seed_topology() -> tuple[int, int]:

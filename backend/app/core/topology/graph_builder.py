@@ -1,7 +1,15 @@
+from typing import TypedDict
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.topology import DependencyType, Service, ServiceDependency, ServiceType
+
+
+class _ServiceSpec(TypedDict):
+    name: str
+    service_type: ServiceType
+    prometheus_job: str | None
 
 
 async def build_demo_topology(db: AsyncSession) -> None:
@@ -9,15 +17,15 @@ async def build_demo_topology(db: AsyncSession) -> None:
     Constructs the exact dependency graph topology for the Phase 4 demo environment.
     """
     # 1. Define services
-    services_data = [
+    services_data: list[_ServiceSpec] = [
         {"name": "api-gateway", "service_type": ServiceType.GATEWAY, "prometheus_job": "api-gateway"},
         {"name": "user-service", "service_type": ServiceType.API, "prometheus_job": "user-service"},
         {"name": "order-service", "service_type": ServiceType.API, "prometheus_job": "order-service"},
-        {"name": "postgres", "service_type": ServiceType.DATABASE, "prometheus_job": "postgres"},
-        {"name": "redis", "service_type": ServiceType.CACHE, "prometheus_job": "redis"},
+        {"name": "postgres", "service_type": ServiceType.DATABASE, "prometheus_job": None},
+        {"name": "redis", "service_type": ServiceType.CACHE, "prometheus_job": None},
     ]
     
-    services_map = {}
+    services_map: dict[str, Service] = {}
     for s_data in services_data:
         stmt = select(Service).where(Service.name == s_data["name"])
         result = await db.execute(stmt)

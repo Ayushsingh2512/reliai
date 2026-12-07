@@ -9,13 +9,13 @@ from app.models.incident import DetectionMode, IncidentStatus, Severity
 
 class IncidentCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=4000)
     severity: Severity
     detection_mode: DetectionMode = DetectionMode.HYBRID_CORRELATION
     detected_at: datetime | None = None
     created_by_rule: str | None = Field(default=None, max_length=100)
     correlation_score: float | None = Field(default=None, ge=0.0, le=1.0)
-    blast_radius: int | None = Field(default=None, ge=0)
+    blast_radius: int | None = Field(default=None, ge=0, le=100_000)
 
     @field_validator("detected_at")
     @classmethod
@@ -28,7 +28,7 @@ class IncidentCreate(BaseModel):
 
 class IncidentUpdate(BaseModel):
     comment: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=4000)
     severity: Severity | None = None
     status: IncidentStatus | None = None
 

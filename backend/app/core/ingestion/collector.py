@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -24,6 +25,7 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
@@ -271,15 +273,14 @@ class SignalCollector:
         if self._reads_logs:
             try:
                 stored, duplicates = await self._collect_logs(service_id)
-            except (httpx.HTTPError, TypeError, ValueError) as exc:
+            except (httpx.HTTPError, TypeError, ValueError, SQLAlchemyError) as exc:
                 logger.warning("collector: log read failed for %s: %s", self.service_name, exc)
 
         if self._formal_study:
             async with self._session_factory() as session:
                 await self._evaluate_study(session, snapshot)
                 await session.commit()
-        elif (self._automatic_detection and self.service_name == "user-service"
-                and self._detection_mode is DetectionMode.THRESHOLD_ONLY):
+        elif self._automatic_detection and self.service_name == "user-service":
             async with self._session_factory() as session:
                 dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
                 await detect_db_latency(session, snapshot, dedup_seconds, service_name=self.service_name)
@@ -291,19 +292,19 @@ class SignalCollector:
                 if self._detection_mode is DetectionMode.HYBRID_CORRELATION or causal_rate is not None:
                     await self._collect_peer_metrics(session, snapshot.timestamp)
                 dedup_seconds = max(settings.dedup_window_seconds, 2 * self.interval_seconds)
-                threshold_only = self._detection_mode is DetectionMode.THRESHOLD_ONLY
-                redis_failure = threshold_only and redis_fault_rate(snapshot) is not None
-                upstream_failure = threshold_only and causal_rate is not None
-                pool_pressure = await detect_db_pool_pressure(session, snapshot, dedup_seconds) if threshold_only else None
+                redis_failure = redis_fault_rate(snapshot) is not None
+                upstream_failure = causal_rate is not None
+                pool_pressure = await detect_db_pool_pressure(session, snapshot, dedup_seconds)
+                created_causal = None
                 if redis_failure:
-                    await detect_redis_failure(session, snapshot, dedup_seconds)
+                    created_causal = await detect_redis_failure(session, snapshot, dedup_seconds)
                 elif upstream_failure:
-                    await detect_cascade(session, snapshot, dedup_seconds)
-                elif pool_pressure is None:
+                    created_causal = await detect_cascade(session, snapshot, dedup_seconds)
+                if created_causal is None and pool_pressure is None:
                     await detect_http_5xx(
                         session, snapshot, self.interval_seconds, dedup_seconds, self._detection_mode,
                     )
-                if threshold_only and pool_pressure is None:
+                if pool_pressure is None:
                     memory_pressure = await detect_memory_pressure(session, snapshot, dedup_seconds)
                     database_latency = await detect_db_latency(session, snapshot, dedup_seconds)
                     if not (redis_failure or upstream_failure or memory_pressure or database_latency):
@@ -332,7 +333,9 @@ class SignalCollector:
             gateway = await session.scalar(select(Service).where(Service.name == "api-gateway"))
             if gateway is not None:
                 async with httpx.AsyncClient(timeout=3) as client:
-                    healthy = await self._health_check(client, settings.gateway_service_url + "/health")
+                    healthy = await self._health_check(
+                        client, settings.gateway_service_url.rstrip("/") + "/health"
+                    )
                 async with httpx.AsyncClient(base_url=settings.prometheus_url, timeout=3) as client:
                     try:
                         counts = await scrape_http_counts(client)
@@ -410,8 +413,8 @@ class SignalCollector:
 
         def number(key: str) -> float:
             value = payload.get(key)
-            if not _is_number(value):
-                raise ValueError(f"metrics payload is missing numeric {key!r}")
+            if not _is_number(value) or not isfinite(value):
+                raise ValueError(f"metrics payload is missing finite numeric {key!r}")
             return float(value)
 
         error_rate = number("error_rate")
@@ -426,6 +429,9 @@ class SignalCollector:
         last_slow_request = payload.get(LAST_SLOW_REQUEST)
         if _is_number(last_slow_request) and isfinite(last_slow_request) and last_slow_request >= 0:
             labels[LAST_SLOW_REQUEST] = last_slow_request
+        last_slow_ts = payload.get("last_slow_request_ts")
+        if _is_number(last_slow_ts) and isfinite(last_slow_ts) and last_slow_ts >= 0:
+            labels["last_slow_request_ts"] = last_slow_ts
         redis_rate = payload.get(REDIS_EVIDENCE)
         if _is_number(redis_rate) and 0 <= redis_rate <= 1:
             labels[REDIS_EVIDENCE] = redis_rate
@@ -455,10 +461,10 @@ class SignalCollector:
     async def _record_failure(
         self, service_id: uuid.UUID, exc: Exception
     ) -> PollResult:
-        message = f"{type(exc).__name__}: {exc}"[:2000]
+        raw_message = f"{type(exc).__name__}: {exc}"
+        message = re.sub(r"https?://\S+", "<redacted-url>", raw_message)[:2000]
         health_unavailable = False
-        if self._formal_study or (self._automatic_detection and self.service_name == "user-service"
-                and self._detection_mode is DetectionMode.THRESHOLD_ONLY):
+        if self._formal_study or (self._automatic_detection and self.service_name == "user-service"):
             try:
                 health = await self._client.get("/health")
                 health_unavailable = health.status_code != 200 if self._formal_study else health.status_code >= 500
@@ -512,48 +518,55 @@ class SignalCollector:
         return payload
 
     async def _collect_logs(self, service_id: uuid.UUID) -> tuple[int, int]:
-        payload = await self._fetch_log_page(self._log_cursor)
-
-        # The service restarts its sequence counter with the process. If our
-        # cursor is beyond the newest entry the service holds, re-read from the
-        # start of its buffer instead of waiting forever for seq > cursor.
-        tail = payload.get("tail")
-        if isinstance(tail, int) and self._log_cursor > tail:
-            logger.info(
-                "collector: log cursor %s is past service tail %s; re-reading from 0",
-                self._log_cursor,
-                tail,
-            )
-            self._log_cursor = 0
-            payload = await self._fetch_log_page(0)
-
-        entries = payload["entries"]
-
-        rows = [
-            self._log_row(service_id, entry)
-            for entry in entries
-            if isinstance(entry, dict) and self._should_store(entry)
-        ]
-
         stored = duplicates = 0
-        if rows:
-            statement = (
-                pg_insert(LogSnapshot)
-                .values(rows)
-                .on_conflict_do_nothing(
-                    index_elements=["service_id", "fingerprint"]
-                )
-                .returning(LogSnapshot.id)
-            )
-            async with self._session_factory() as session:
-                result = await session.execute(statement)
-                stored = len(result.scalars().all())
-                await session.commit()
-            duplicates = len(rows) - stored
+        for _ in range(5):
+            payload = await self._fetch_log_page(self._log_cursor)
 
-        next_since = payload.get("next_since")
-        if isinstance(next_since, int):
-            self._log_cursor = next_since
+            # The service restarts its sequence counter with the process. If our
+            # cursor is beyond the newest entry the service holds, re-read from the
+            # start of its buffer instead of waiting forever for seq > cursor.
+            tail = payload.get("tail")
+            if isinstance(tail, int) and self._log_cursor > tail:
+                logger.info(
+                    "collector: log cursor %s is past service tail %s; re-reading from 0",
+                    self._log_cursor,
+                    tail,
+                )
+                self._log_cursor = 0
+                payload = await self._fetch_log_page(0)
+
+            entries = payload["entries"]
+            rows = [
+                self._log_row(service_id, entry)
+                for entry in entries
+                if isinstance(entry, dict) and self._should_store(entry)
+            ]
+
+            if rows:
+                async with self._session_factory() as session:
+                    batch_stored = 0
+                    for start in range(0, len(rows), 500):
+                        batch = rows[start : start + 500]
+                        statement = (
+                            pg_insert(LogSnapshot)
+                            .values(batch)
+                            .on_conflict_do_nothing(
+                                index_elements=["service_id", "fingerprint"]
+                            )
+                            .returning(LogSnapshot.id)
+                        )
+                        result = await session.execute(statement)
+                        batch_stored += len(result.scalars().all())
+                    await session.commit()
+                stored += batch_stored
+                duplicates += len(rows) - batch_stored
+
+            prev_cursor = self._log_cursor
+            next_since = payload.get("next_since")
+            if isinstance(next_since, int):
+                self._log_cursor = next_since
+            if len(entries) < self.log_limit or not isinstance(next_since, int) or next_since <= prev_cursor:
+                break
         return stored, duplicates
 
     def _is_slow(self, entry: Mapping[str, Any]) -> bool:

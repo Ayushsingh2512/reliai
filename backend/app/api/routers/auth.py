@@ -4,12 +4,14 @@ from secrets import token_urlsafe
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from redis.exceptions import RedisError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_active_user
+from app.api.deps import REVOKED_BEFORE_PREFIX, get_current_active_user
 from app.config import settings
+from app.core.ingestion.log_buffer import open_log_buffer
 from app.core.security import create_access_token, hash_password, verify_password
 from app.database import get_db
 from app.models.user import RefreshToken, User, UserRole
@@ -21,6 +23,7 @@ COOKIE_NAME = "reliai_refresh"
 COOKIE_PATH = "/api/v1/auth"
 REFRESH_LIFETIME = timedelta(days=7)
 RefreshCookie = Annotated[str | None, Cookie(alias=COOKIE_NAME)]
+_DUMMY_PASSWORD_HASH = hash_password("dummy-timing-guard-password")
 
 
 def digest_token(token: str) -> str:
@@ -47,6 +50,11 @@ async def register(
     user_in: UserCreate,
     db: Annotated[AsyncSession, Depends(get_db)]
 ) -> User:
+    if not settings.registration_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-registration is disabled",
+        )
     email = user_in.email.lower().strip()
     
     # Check if email exists
@@ -89,8 +97,10 @@ async def login(
     stmt = select(User).where(User.email == email)
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
-    
-    if not user or not verify_password(user_in.password, user.password_hash):
+    password_ok = verify_password(
+        user_in.password, user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
+    )
+    if user is None or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -132,15 +142,46 @@ async def refresh(
 @router.post("/logout", status_code=204)
 async def logout(
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: Annotated[User, Depends(get_current_active_user)],
     refresh_cookie: RefreshCookie = None,
 ) -> Response:
+    """Revoke any presented refresh cookie and clear it even if the access JWT expired."""
     if refresh_cookie:
-        await db.execute(update(RefreshToken).where(
-            RefreshToken.user_id == user.id,
-            RefreshToken.token_hash == digest_token(refresh_cookie),
-        ).values(revoked=True))
+        await db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.token_hash == digest_token(refresh_cookie))
+            .values(revoked=True)
+        )
         await db.commit()
+    response = Response(status_code=204)
+    response.delete_cookie(
+        COOKIE_NAME, path=COOKIE_PATH, httponly=True, samesite="strict",
+        secure=settings.environment != "development",
+    )
+    return response
+
+
+@router.post("/logout-all", status_code=204)
+async def logout_all(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(get_current_active_user)],
+) -> Response:
+    """Revoke every active refresh session belonging to the current user."""
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    await db.commit()
+    if settings.redis_url:
+        try:
+            async with open_log_buffer(settings.redis_url) as cache:
+                await cache.set(
+                    f"{REVOKED_BEFORE_PREFIX}{user.id}",
+                    str(int(datetime.now(UTC).timestamp())),
+                    ex=settings.access_token_expire_minutes * 60 + 60,
+                )
+        except RedisError:
+            pass
     response = Response(status_code=204)
     response.delete_cookie(
         COOKIE_NAME, path=COOKIE_PATH, httponly=True, samesite="strict",

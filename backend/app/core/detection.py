@@ -4,7 +4,7 @@ from datetime import UTC, timedelta
 from math import isfinite
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -190,8 +190,12 @@ async def detect_latency(
     previous = await previous_window(db, snapshot, interval_seconds)
     if previous is None or (previous_severity := latency_severity(previous)) is None:
         return None
-    latest_slow = (snapshot.metric_labels or {}).get(LAST_SLOW_REQUEST)
-    previous_slow = (previous.metric_labels or {}).get(LAST_SLOW_REQUEST)
+    latest_slow = (snapshot.metric_labels or {}).get("last_slow_request_ts") or (snapshot.metric_labels or {}).get(
+        LAST_SLOW_REQUEST
+    )
+    previous_slow = (previous.metric_labels or {}).get("last_slow_request_ts") or (previous.metric_labels or {}).get(
+        LAST_SLOW_REQUEST
+    )
     if (isinstance(latest_slow, (int, float)) and isinstance(previous_slow, (int, float))
             and latest_slow <= previous_slow):
         return None
@@ -301,7 +305,11 @@ async def detect_redis_failure(db: AsyncSession, snapshot: MetricSnapshot, dedup
         db, snapshot, dedup_seconds, rule=REDIS_RULE, metric=REDIS_EVIDENCE, value=rate,
         title="Order service cache failure",
         description="Redis operations and order-service requests failed in the same observation window.",
-        recovered=MetricSnapshot.metric_labels[REDIS_EVIDENCE].as_float() <= 0.05,
+        recovered=or_(
+            MetricSnapshot.metric_labels[REDIS_EVIDENCE].as_float() <= 0.05,
+            (MetricSnapshot.collection_status == "ok")
+            & MetricSnapshot.metric_labels[REDIS_EVIDENCE].as_string().is_(None),
+        ),
     )
 
 
@@ -359,7 +367,11 @@ async def detect_cascade(db: AsyncSession, snapshot: MetricSnapshot, dedup_secon
         db, snapshot, dedup_seconds, rule=CASCADE_RULE, metric=CASCADE_EVIDENCE, value=rate,
         title="User service failure propagated through checkout",
         description="User lookups failed while order dependencies and gateway requests reported errors.",
-        recovered=MetricSnapshot.metric_labels[USER_DEPENDENCY_RATE].as_float() <= 0.05,
+        recovered=or_(
+            MetricSnapshot.metric_labels[USER_DEPENDENCY_RATE].as_float() <= 0.05,
+            (MetricSnapshot.collection_status == "ok")
+            & MetricSnapshot.metric_labels[USER_DEPENDENCY_RATE].as_string().is_(None),
+        ),
         related_evidence=((user, user.error_rate or 0), (gateway, gateway.error_rate or 0)),
     )
 
@@ -444,6 +456,7 @@ async def correlate_http_violation(
     ranked = select(MetricSnapshot, rank).where(
         MetricSnapshot.service_id.in_(known_ids),
         MetricSnapshot.metric_name == current.metric_name,
+        MetricSnapshot.collection_status == "ok",
         MetricSnapshot.timestamp <= current.timestamp,
         MetricSnapshot.timestamp >= current.timestamp - timedelta(seconds=settings.correlation_window_seconds),
     ).subquery()

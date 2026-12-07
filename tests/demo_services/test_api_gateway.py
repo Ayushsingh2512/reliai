@@ -79,3 +79,11 @@ def test_order_gateway_logs_upstream_timeout_without_request_details(caplog) -> 
     assert error.value.status_code == 503
     assert "order-service request failed (ReadTimeout)" in caplog.text
     assert "private upstream request detail" not in caplog.text
+
+
+def test_gateway_rejects_path_traversal_ids() -> None:
+    with TestClient(app) as client:
+        assert client.get("/api/users/..%2Fmetrics").status_code in {404, 422}
+        assert client.get("/api/users/bad..id").status_code == 422
+        assert client.get("/api/orders/..%2Fchaos").status_code in {404, 422}
+        assert client.get("/api/orders/bad..id").status_code == 422

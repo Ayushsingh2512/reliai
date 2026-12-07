@@ -10,7 +10,7 @@ from time import monotonic, perf_counter
 from typing import Annotated, Literal
 
 import asyncpg
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 from shared.observability import setup_observability
 
@@ -33,7 +33,7 @@ class UserFault(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     database_url = os.environ.get("USER_DATABASE_URL")
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=5) if database_url else None
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=15) if database_url else None
     app.state.pool = pool
     try:
         if pool is not None:
@@ -60,7 +60,9 @@ fault: tuple[float, UserFault] | None = None
 
 
 def require_chaos_token(x_chaos_token: Annotated[str, Header()] = "") -> None:
-    token = os.environ.get("CHAOS_TOKEN", "dev-chaos-token")
+    token = os.environ.get("CHAOS_TOKEN", "")
+    if not token:
+        raise HTTPException(status_code=503, detail="Chaos control disabled")
     if not hmac.compare_digest(x_chaos_token.encode(), token.encode()):
         raise HTTPException(status_code=403, detail="Invalid chaos token")
 
@@ -137,7 +139,10 @@ async def signals() -> dict[str, int | float]:
 
 
 @app.get("/users/{user_id}")
-async def get_user(user_id: str, request: Request) -> dict[str, str]:
+async def get_user(
+    user_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,50}$")],
+    request: Request,
+) -> dict[str, str]:
     pool = getattr(request.app.state, "pool", None)
     if pool is None:
         user = MOCK_USERS.get(user_id)
@@ -150,12 +155,12 @@ async def get_user(user_id: str, request: Request) -> dict[str, str]:
             if active_fault is not None and active_fault[1].mode == "lookup_failure":
                 failed = True
                 raise HTTPException(status_code=503, detail="User lookup unavailable")
-            async with pool.acquire(timeout=2) as conn:
+            async with pool.acquire(timeout=12) as conn:
                 query_started = perf_counter()
                 if active_fault is not None:
                     await conn.execute("SELECT pg_sleep($1)", active_fault[1].latency_ms / 1000)
                 user = await conn.fetchrow(
-                    "SELECT name, status FROM demo_users.users WHERE id = $1", user_id, timeout=2
+                    "SELECT name, status FROM demo_users.users WHERE id = $1", user_id, timeout=12
                 )
                 query_ms = (perf_counter() - query_started) * 1000
         except (asyncpg.PostgresError, OSError, TimeoutError) as exc:

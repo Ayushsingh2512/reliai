@@ -1,11 +1,10 @@
 import pytest
-import httpx
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import FastAPI, Response
 
-from app.models.topology import Service, ServiceDependency, ServiceType, DependencyType
+from app.models.topology import Service, ServiceDependency, DependencyType
 from app.core.topology.graph_builder import build_demo_topology
 import importlib.util
 import sys
