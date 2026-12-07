@@ -1,8 +1,7 @@
 """Targeted checks for the public API shape without touching a database."""
 
-from fastapi.testclient import TestClient
-
 from app.hosted_demo import SAMPLE_ID, app
+from fastapi.testclient import TestClient
 
 
 def test_guest_session_has_viewer_access() -> None:

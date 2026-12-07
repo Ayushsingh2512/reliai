@@ -294,6 +294,7 @@ export default function App() {
   }, [connectGuest])
 
   useEffect(() => {
+    if (publicDemo && !token) return
     const activeToken = getAccessToken() || token
     if (!activeToken) return
     const needsProfile = !hydratedSessionRef.current

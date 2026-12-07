@@ -3,6 +3,7 @@
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -94,11 +95,14 @@ app.add_middleware(
 async def guest_user(token: Annotated[str, Depends(oauth2_scheme)]) -> User:
     try:
         if decode_access_token(token).get("sub") == str(VISITOR_ID):
+            now = datetime.now(UTC)
             return User(
                 id=VISITOR_ID,
                 email="examiner@example.invalid",
                 role=UserRole.VIEWER.value,
                 is_active=True,
+                created_at=now,
+                updated_at=now,
             )
     except TokenError:
         pass
