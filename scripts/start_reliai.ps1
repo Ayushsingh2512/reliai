@@ -23,12 +23,18 @@ function Invoke-Docker {
 
 function Test-DockerReady {
     $ctx = if ($env:RELIAI_DOCKER_CONTEXT) { $env:RELIAI_DOCKER_CONTEXT.Trim() } else { '' }
-    if ($ctx) {
-        & docker --context $ctx info --format '{{.ServerVersion}}' 2>$null | Out-Null
-    } else {
-        & docker info --format '{{.ServerVersion}}' 2>$null | Out-Null
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($ctx) {
+            & docker --context $ctx info --format '{{.ServerVersion}}' 2>$null | Out-Null
+        } else {
+            & docker info --format '{{.ServerVersion}}' 2>$null | Out-Null
+        }
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prevPref
     }
-    return ($LASTEXITCODE -eq 0)
 }
 
 try {
