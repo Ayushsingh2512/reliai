@@ -1,3 +1,4 @@
+from os import environ
 from pathlib import Path
 from typing import Literal
 
@@ -82,4 +83,4 @@ class Settings(BaseSettings):
         env_file=(str(_ROOT_ENV), ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
-settings = Settings()
+settings = Settings(_env_file=None) if environ.get("ENVIRONMENT") == "hosted-demo" else Settings()

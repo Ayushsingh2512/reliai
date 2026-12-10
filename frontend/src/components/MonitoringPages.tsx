@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import {
   Activity, AlertTriangle, CheckCircle2, Database, FlaskConical, GitFork, List, RefreshCw, Server, Sparkles,
 } from 'lucide-react'
-import { request } from '../api'
+import { publicDemo, request } from '../api'
 import {
   targetStatus, type DailyCount, type ExperimentResult, type Incident, type LogEntry,
   type MetricPoint, type Resolution, type SavedAnalysis, type Service, type ServiceDay,
@@ -599,7 +599,10 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
   const serviceId = path.split('/')[2]
   const [selection, setSelection] = useState('')
   const services = useResource<Service[]>('/services', token)
-  const health = useResource<TargetHealth[]>(['dashboard', 'services', 'dependencies'].includes(view) ? '/metrics/summary' : null, token)
+  const health = useResource<TargetHealth[]>(
+    !publicDemo && ['dashboard', 'services', 'dependencies'].includes(view) ? '/metrics/summary' : null,
+    token,
+  )
   const targetKey = serviceId || selection
   const selected = services?.data?.find((item) => item.id === targetKey || item.name === targetKey)
     || (!serviceId ? services?.data?.find((item) => item.name === 'order-service') || services?.data?.[0] : undefined)
@@ -613,7 +616,13 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
   const targets = health?.data || []
 
   const titleMap: Record<string, { title: string; section: string; desc: string }> = {
-    dashboard: { title: 'Dashboard', section: 'Dashboard', desc: 'Live service health, scrape target status, and active reliability posture.' },
+    dashboard: {
+      title: 'Dashboard',
+      section: 'Dashboard',
+      desc: publicDemo
+        ? 'Open the saved S1 checkout incident to inspect its synthetic evidence and offline diagnosis.'
+        : 'Live service health, scrape target status, and active reliability posture.',
+    },
     services: { title: 'Services', section: 'Services', desc: 'Registered services, Prometheus targets, and per-service telemetry drilldowns.' },
     metrics: { title: 'Metrics', section: 'Metrics', desc: 'Rolling HTTP latency trends, 5xx rates, and PostgreSQL pool headroom.' },
     logs: { title: 'Logs', section: 'Logs', desc: 'Real-time Redis stream unified with persisted snapshot logs.' },
@@ -660,8 +669,8 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
         <>
           <div className="kpi-grid">
             <MetricCard
-              label="Service scrape targets up"
-              value={health?.data ? `${upTargets} / ${targets.length}` : '—'}
+              label={publicDemo ? 'Live telemetry' : 'Service scrape targets up'}
+              value={publicDemo ? 'Disabled' : health?.data ? `${upTargets} / ${targets.length}` : '—'}
               tone={targets.length && upTargets === targets.length ? 'green' : targets.length ? 'amber' : 'neutral'}
             />
             <MetricCard label="Registered services" value={services?.data?.length ?? '—'} />
@@ -669,7 +678,7 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
             <MetricCard label="Active unresolved" value={openIncidents ?? '—'} tone={openIncidents ? 'rose' : 'green'} />
           </div>
 
-          {!!services?.data?.length && (
+          {!publicDemo && !!services?.data?.length && (
             <div className="service-mesh-grid">
               {services.data.map((service) => (
                 <a className="service-mesh-card" key={service.id} href={`/services/${service.id}`}>
@@ -688,7 +697,8 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
 
           <Panel>
             <div className="panel-heading">
-              <div><h2>Recent incidents</h2><p>Latest operational and synthetic incidents across services.</p></div>
+              <div><h2>{publicDemo ? 'Synthetic incidents' : 'Recent incidents'}</h2>
+                {!publicDemo && <p>Latest operational and synthetic incidents across services.</p>}</div>
             </div>
             {incidents?.error ? (
               <p className="notice notice-error" role="alert">{incidents.error}</p>
@@ -699,10 +709,10 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
             )}
           </Panel>
 
-          <Panel>
+          {!publicDemo && <Panel>
             <div className="panel-heading"><div><h2>Service status</h2></div></div>
             {services?.data && <ServiceTable services={services.data} targets={targets} />}
-          </Panel>
+          </Panel>}
         </>
       )}
 

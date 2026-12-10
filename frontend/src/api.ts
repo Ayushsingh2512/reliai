@@ -7,7 +7,9 @@ export class RequestError extends Error {
   }
 }
 
-const TOKEN_STORAGE_KEY = 'reliai.accessToken'
+const demoApi = import.meta.env.VITE_PUBLIC_DEMO_API_URL?.replace(/\/+$/, '') || ''
+export const publicDemo = Boolean(demoApi)
+const TOKEN_STORAGE_KEY = publicDemo ? 'reliai.demoAccessToken' : 'reliai.accessToken'
 const NON_REFRESH_AUTH_PATHS = new Set([
   '/auth/login',
   '/auth/register',
@@ -46,9 +48,10 @@ export function storeAccessToken(nextToken: string) {
 export async function refreshAccessToken(): Promise<string | null> {
   if (!refreshPromise) {
     const startEpoch = sessionEpoch
-    refreshPromise = fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
+    refreshPromise = fetch(publicDemo ? `${demoApi}/api/v1/auth/guest` : '/api/v1/auth/refresh', {
+      method: publicDemo ? 'GET' : 'POST',
+      credentials: publicDemo ? 'omit' : 'include',
+      ...(publicDemo ? { signal: AbortSignal.timeout(90_000) } : {}),
     })
       .then(async (response) => {
         if (!response.ok || startEpoch !== sessionEpoch) return null
@@ -90,10 +93,10 @@ export async function request<T>(
     const headers = new Headers()
     if (bearer) headers.set('Authorization', `Bearer ${bearer}`)
     if (payload) headers.set('Content-Type', 'application/json')
-    return fetch(`/api/v1${path}`, {
+    return fetch(`${demoApi}/api/v1${path}`, {
       headers,
       method,
-      credentials: 'include',
+      credentials: publicDemo ? 'omit' : 'include',
       body: payload ? JSON.stringify(payload) : undefined,
     })
   }

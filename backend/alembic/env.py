@@ -1,7 +1,7 @@
 import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -25,7 +25,7 @@ from app.models import Base
 # target_metadata = mymodel.Base.metadata
 target_metadata = Base.metadata
 
-config.set_main_option("sqlalchemy.url", settings.database_url)
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 # Tables that predate the Alembic-managed schema and are intentionally not
 # modelled in SQLAlchemy; excluded so autogenerate/`alembic check` stays clean.
@@ -96,6 +96,10 @@ async def run_async_migrations() -> None:
     )
 
     async with connectable.connect() as connection:
+        if settings.environment == "hosted-demo":
+            # Old and new Render instances can overlap during deployment.
+            await connection.execute(text("SELECT pg_advisory_lock(24105, 1)"))
+            await connection.commit()
         await connection.run_sync(do_run_migrations)
 
     await connectable.dispose()

@@ -5,7 +5,7 @@ import {
   List, LogOut, Menu, Server, Sparkles, Waypoints, X,
 } from 'lucide-react'
 import {
-  RequestError, getAccessToken, refreshAccessToken, request, setAuthExpiredListener, setTokenRefreshListener, storeAccessToken,
+  RequestError, getAccessToken, publicDemo, refreshAccessToken, request, setAuthExpiredListener, setTokenRefreshListener, storeAccessToken,
 } from './api'
 import { AuthScreen } from './components/AuthScreen'
 import { IncidentWorkbench } from './components/IncidentWorkbench'
@@ -110,8 +110,9 @@ async function fetchInvestigation(id: string, token: string) {
 }
 
 export default function App() {
-  const [path, setPath] = useState(() => window.location.pathname)
-  const [token, setToken] = useState(() => getAccessToken())
+  const [path, setPath] = useState(() => publicDemo && window.location.pathname === '/' ? '/dashboard' : window.location.pathname)
+  const [token, setToken] = useState(() => publicDemo ? '' : getAccessToken())
+  const [guestStatus, setGuestStatus] = useState<'connecting' | 'retry'>('connecting')
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [selected, setSelected] = useState<Incident | null>(null)
   const [investigation, setInvestigation] = useState<Investigation | null>(null)
@@ -130,10 +131,19 @@ export default function App() {
   const incidentRequestSeqRef = useRef(0)
 
   const workbench = isWorkbenchPath(path)
-  const knownMonitoring = isKnownMonitoringPath(path)
+  const knownMonitoring = publicDemo
+    ? path === '/dashboard' || path === '/ai-analysis'
+    : isKnownMonitoringPath(path)
   const requestedIncident = parseIncidentId(path)
   const invalidIncidentPath = workbench && path !== '/' && path !== '/incidents' && !requestedIncident
-  const canOperate = ['engineer', 'admin'].includes(role)
+  const canOperate = !publicDemo && ['engineer', 'admin'].includes(role)
+
+  const connectGuest = useCallback(async () => {
+    setGuestStatus('connecting')
+    const nextToken = await refreshAccessToken()
+    if (nextToken) setToken(nextToken)
+    else setGuestStatus('retry')
+  }, [])
 
   const navigate = useCallback((nextPath: string) => {
     setMobileNavOpen(false)
@@ -258,7 +268,8 @@ export default function App() {
     setTokenRefreshListener((nextToken) => setToken(nextToken))
     setAuthExpiredListener(() => {
       signOut()
-      setError('Your session expired. Sign in again to continue.')
+      if (publicDemo) setGuestStatus('retry')
+      else setError('Your session expired. Sign in again to continue.')
     })
     const onPopState = () => setPath(window.location.pathname)
     window.addEventListener('popstate', onPopState)
@@ -270,15 +281,20 @@ export default function App() {
   }, [signOut])
 
   useEffect(() => {
+    if (publicDemo) {
+      void connectGuest()
+      return
+    }
     if (getAccessToken()) return
     let canceled = false
     void refreshAccessToken().then((nextToken) => {
       if (!canceled && nextToken) setToken(nextToken)
     })
     return () => { canceled = true }
-  }, [])
+  }, [connectGuest])
 
   useEffect(() => {
+    if (publicDemo && !token) return
     const activeToken = getAccessToken() || token
     if (!activeToken) return
     const needsProfile = !hydratedSessionRef.current
@@ -388,6 +404,27 @@ export default function App() {
   )
 
   if (!token) {
+    if (publicDemo) {
+      return (
+        <main className="auth-layout viva-entry">
+          <section className="auth-side" aria-labelledby="viva-title">
+            <div className="auth-form">
+              <Wordmark />
+              <h1 id="viva-title">ReliAI viva demo</h1>
+              <p>Read-only workbench with synthetic checkout data.</p>
+              {guestStatus === 'connecting' ? (
+                <p role="status">Connecting to the demo. A sleeping server can take about a minute to wake up.</p>
+              ) : (
+                <>
+                  <p role="alert">The demo server is unavailable or still waking up.</p>
+                  <Button onClick={() => void connectGuest()}>Retry connection</Button>
+                </>
+              )}
+            </div>
+          </section>
+        </main>
+      )
+    }
     return (
       <AuthScreen
         register={register}
@@ -407,7 +444,7 @@ export default function App() {
           <Wordmark />
         </a>
         <nav className="navigation" aria-label="ReliAI">
-          {navGroups.map(({ group, items }) => (
+          {(publicDemo ? navGroups.slice(0, 1) : navGroups).map(({ group, items }) => (
             <div className="nav-section" key={group}>
               <span className="nav-group">{group}</span>
               {items.map(({ href, label, icon: Icon }) => {
@@ -422,7 +459,7 @@ export default function App() {
             </div>
           ))}
         </nav>
-        <div className="sidebar-footer">
+        {!publicDemo && <div className="sidebar-footer">
           {userEmail && (
             <div className="sidebar-account">
               <span className="sidebar-email" title={userEmail}>{userEmail}</span>
@@ -438,7 +475,7 @@ export default function App() {
           >
             <LogOut size={16} aria-hidden="true" /> Sign out
           </Button>
-        </div>
+        </div>}
       </aside>
 
       <div className="app-main">
@@ -461,8 +498,8 @@ export default function App() {
           </div>
           <div className="workspace-meta">
             <Pill tone="blue">{currentSection}</Pill>
-            {userEmail && <span className="workspace-user">{userEmail} · <code>{role || 'user'}</code></span>}
-            <Pill>Local demo</Pill>
+            {!publicDemo && userEmail && <span className="workspace-user">{userEmail} · <code>{role || 'user'}</code></span>}
+            <Pill>{publicDemo ? 'Viva demo · Synthetic data · Read-only' : 'Local demo'}</Pill>
           </div>
         </header>
 
