@@ -92,7 +92,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
-Instrumentator(excluded_handlers=["/metrics"]).instrument(app).expose(app)
+if settings.environment != "hosted-app":
+    Instrumentator(excluded_handlers=["/metrics"]).instrument(app).expose(app)
 
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(incidents.router, prefix="/api/v1")

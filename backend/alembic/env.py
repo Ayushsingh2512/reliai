@@ -18,7 +18,7 @@ if config.config_file_name is not None:
     # fileConfig defaults to disabling every existing logger.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-from app.config import settings
+from app.config import HOSTED_DATABASES, settings
 from app.models import Base
 
 # from myapp import mymodel
@@ -98,7 +98,7 @@ async def run_async_migrations() -> None:
     )
 
     async with connectable.connect() as connection:
-        if settings.environment == "hosted-demo":
+        if settings.environment in HOSTED_DATABASES:
             # Old and new Render instances can overlap during deployment.
             await connection.execute(text("SELECT pg_advisory_lock(24105, 1)"))
             await connection.commit()

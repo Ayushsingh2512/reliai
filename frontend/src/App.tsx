@@ -430,7 +430,7 @@ export default function App() {
         register={register}
         busy={busy}
         feedback={feedback}
-        onToggleRegister={() => setRegister((prev) => !prev)}
+        onToggleRegister={import.meta.env.VITE_MANAGED_ACCOUNTS === 'true' ? undefined : () => setRegister((prev) => !prev)}
         onSubmit={authenticate}
       />
     )
@@ -499,7 +499,7 @@ export default function App() {
           <div className="workspace-meta">
             <Pill tone="blue">{currentSection}</Pill>
             {!publicDemo && userEmail && <span className="workspace-user">{userEmail} · <code>{role || 'user'}</code></span>}
-            <Pill>{publicDemo ? 'Viva demo · Synthetic data · Read-only' : 'Local demo'}</Pill>
+            <Pill>{publicDemo ? 'Viva demo · Synthetic data · Read-only' : 'ReliAI workbench'}</Pill>
           </div>
         </header>
 
