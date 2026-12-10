@@ -83,4 +83,12 @@ class Settings(BaseSettings):
         env_file=(str(_ROOT_ENV), ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
+    @property
+    def database_connect_args(self) -> dict[str, bool]:
+        # asyncpg verifies the hostname against the system CA store when ssl=True.
+        if self.environment == "hosted-demo":
+            return {"ssl": True}
+        return {}
+
+
 settings = Settings(_env_file=None) if environ.get("ENVIRONMENT") == "hosted-demo" else Settings()

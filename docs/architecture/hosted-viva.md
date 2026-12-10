@@ -24,6 +24,8 @@ offline diagnosis once, with the metric and log citations.
    contains only the HTTPS origin.
 
 The Render startup command serializes Alembic upgrades with a database lock.
+Both the migration and the application verify the database certificate and
+hostname with the host's trusted certificates. No custom `root.crt` is required.
 The service reports ready after startup has seeded and loaded the saved
 diagnosis. The demo has no Redis service, background worker, live collector,
 provider call, or experiment runner. Use a workspace without billable

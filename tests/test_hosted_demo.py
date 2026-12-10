@@ -1,7 +1,15 @@
 """Targeted checks for the public API shape without touching a database."""
 
+from app.config import Settings
 from app.hosted_demo import SAMPLE_ID, app
 from fastapi.testclient import TestClient
+
+
+def test_only_hosted_demo_uses_system_ca_verification() -> None:
+    hosted = Settings(_env_file=None, environment="hosted-demo")
+    local = Settings(_env_file=None, environment="development")
+    assert hosted.database_connect_args == {"ssl": True}
+    assert local.database_connect_args == {}
 
 
 def test_guest_session_has_viewer_access() -> None:
