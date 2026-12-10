@@ -25,7 +25,8 @@ from app.models import Base
 # target_metadata = mymodel.Base.metadata
 target_metadata = Base.metadata
 
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+database_url = settings.database_engine_url.render_as_string(hide_password=False)
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 # Tables that predate the Alembic-managed schema and are intentionally not
 # modelled in SQLAlchemy; excluded so autogenerate/`alembic check` stays clean.

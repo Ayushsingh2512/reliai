@@ -14,9 +14,9 @@ offline diagnosis once, with the metric and log citations.
    Use the deployment branch `codex/viva-demo` for the public production
    deployment. Reserve its `.vercel.app` origin for the next step.
 3. Deploy `render.yaml` from `codex/viva-demo` to a Render Free web service.
-   Supply `DATABASE_URL` and `CORS_ORIGINS` in Render. Use the fresh Neon
-   connection string with driver prefix `postgresql+asyncpg://` and query
-   `?ssl=verify-full` in place of the generated query string. Set
+   Supply `DATABASE_URL` and `CORS_ORIGINS` in Render. Copy the direct Neon URL
+   for `reliai_viva` with connection pooling off. Paste it as provided by Neon.
+   The hosted app selects the async driver and enforces certificate verification. Set
    `CORS_ORIGINS` to a JSON array containing the exact Vercel origin, without a
    trailing slash. Render generates the JWT secret. Keep both secrets in Render.
 4. Once Render reports healthy, set `VITE_PUBLIC_DEMO_API_URL` in Vercel to the
@@ -44,5 +44,6 @@ The focused API permission check from PowerShell uses no database:
 ```powershell
 $env:ENVIRONMENT = 'hosted-demo'
 $env:PYTHONPATH = 'backend'
+$env:DATABASE_URL = 'postgresql://demo@ep-demo.neon.tech/reliai_viva'
 python -m pytest -q -p no:cacheprovider --noconftest tests/test_hosted_demo.py
 ```

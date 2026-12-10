@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 
 _ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 
@@ -82,6 +84,26 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(str(_ROOT_ENV), ".env"), env_file_encoding="utf-8", extra="ignore"
     )
+
+    @property
+    def database_engine_url(self) -> URL:
+        if self.environment != "hosted-demo":
+            return make_url(self.database_url)
+
+        try:
+            url = make_url(self.database_url.strip())
+        except ArgumentError:
+            raise RuntimeError("DATABASE_URL must be a Neon PostgreSQL connection URL") from None
+        if url.drivername not in {"postgresql", "postgresql+asyncpg"}:
+            raise RuntimeError("DATABASE_URL must use postgresql:// or postgresql+asyncpg://")
+        if url.database != "reliai_viva":
+            raise RuntimeError("DATABASE_URL must target the dedicated reliai_viva database")
+        host = url.host or ""
+        if not host.endswith(".neon.tech") or "-pooler." in host:
+            raise RuntimeError("DATABASE_URL must use the direct Neon host with pooling off")
+
+        # Use the authority from the copied URL. TLS policy comes from connect_args.
+        return url.set(drivername="postgresql+asyncpg").difference_update_query(url.query)
 
     @property
     def database_connect_args(self) -> dict[str, bool]:

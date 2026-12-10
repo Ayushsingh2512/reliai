@@ -1,5 +1,7 @@
 """Targeted checks for the public API shape without touching a database."""
 
+import pytest
+
 from app.config import Settings
 from app.hosted_demo import SAMPLE_ID, app
 from fastapi.testclient import TestClient
@@ -10,6 +12,36 @@ def test_only_hosted_demo_uses_system_ca_verification() -> None:
     local = Settings(_env_file=None, environment="development")
     assert hosted.database_connect_args == {"ssl": True}
     assert local.database_connect_args == {}
+
+
+@pytest.mark.parametrize("suffix", ["?sslmode=require&channel_binding=require", "?ssl=verify-full"])
+def test_hosted_demo_accepts_direct_neon_urls(suffix: str) -> None:
+    settings = Settings(
+        _env_file=None,
+        environment="hosted-demo",
+        database_url=f"postgresql://demo:test%40value@ep-demo.neon.tech/reliai_viva{suffix}",
+    )
+    url = settings.database_engine_url
+    assert url.drivername == "postgresql+asyncpg"
+    assert url.password == "test@value"
+    assert not url.query
+    assert settings.database_connect_args == {"ssl": True}
+
+
+@pytest.mark.parametrize(
+    ("target", "message"),
+    [
+        ("ep-demo-pooler.neon.tech/reliai_viva", "pooling off"),
+        ("ep-demo.neon.tech/neondb", "dedicated reliai_viva database"),
+        ("localhost/reliai_viva", "direct Neon host"),
+    ],
+)
+def test_hosted_demo_rejects_other_database_targets(target: str, message: str) -> None:
+    settings = Settings(
+        _env_file=None, environment="hosted-demo", database_url=f"postgresql://demo@{target}"
+    )
+    with pytest.raises(RuntimeError, match=message):
+        _ = settings.database_engine_url
 
 
 def test_guest_session_has_viewer_access() -> None:

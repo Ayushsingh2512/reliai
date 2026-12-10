@@ -13,7 +13,6 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,15 +38,6 @@ VISITOR_ID = UUID("1a4d964b-d701-4d9a-b4bb-305a058696ef")
 def validate_settings() -> None:
     if settings.environment != "hosted-demo":
         raise RuntimeError("The public API requires ENVIRONMENT=hosted-demo")
-    url = make_url(settings.database_url)
-    if (
-        url.drivername != "postgresql+asyncpg"
-        or url.database != "reliai_viva"
-        or not (url.host or "").endswith(".neon.tech")
-        or "-pooler." in (url.host or "")
-        or url.query.get("ssl") != "verify-full"
-    ):
-        raise RuntimeError("The hosted demo requires its dedicated direct Neon database with verified TLS")
     if len(settings.jwt_secret_key) < 32 or settings.jwt_secret_key.startswith("dev-secret-"):
         raise RuntimeError("Configure a fresh JWT secret for the hosted demo")
     if not settings.cors_origins or any(
