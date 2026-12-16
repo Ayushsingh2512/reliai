@@ -12,7 +12,7 @@ export function AuthScreen({
   register: boolean
   busy: string
   feedback: ReactNode
-  onToggleRegister: () => void
+  onToggleRegister?: () => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }) {
   return (
@@ -123,14 +123,20 @@ export function AuthScreen({
               <ArrowRight size={17} aria-hidden="true" />
             </Button>
           </form>
-          <Button className="auth-switch" variant="quiet" disabled={!!busy} onClick={onToggleRegister}>
-            {register ? 'Use an existing account' : 'Create a local account'}
-          </Button>
+          {onToggleRegister && (
+            <Button className="auth-switch" variant="quiet" disabled={!!busy} onClick={onToggleRegister}>
+              {register ? 'Use an existing account' : 'Create a local account'}
+            </Button>
+          )}
           <div className="auth-hint">
-            <small>
-              Self-registered accounts receive the <code>user</code> role. Engineer resolution &amp;
-              remediation approval require an <code>engineer</code> or <code>admin</code> account.
-            </small>
+            {onToggleRegister ? (
+              <small>
+                Self-registered accounts receive the <code>user</code> role. Engineer resolution &amp;
+                remediation approval require an <code>engineer</code> or <code>admin</code> account.
+              </small>
+            ) : (
+              <small>Use the account provided by your ReliAI administrator.</small>
+            )}
           </div>
         </div>
       </section>

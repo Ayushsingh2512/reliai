@@ -147,7 +147,7 @@ def run_trial(
             subprocess.run((*DOCKER, "image", "tag", image, f"{project}-{service}:latest"),
                            cwd=ROOT, check=True, timeout=60, stdout=sys.stderr)
         subprocess.run((*command, "up", "-d", "--no-build", "backend", "api-gateway", "prometheus",
-                        "otel-collector"), cwd=ROOT, env=env, check=True, timeout=180, stdout=sys.stderr)
+                        "otel-collector"), cwd=ROOT, env=env, check=True, timeout=600, stdout=sys.stderr)
         wait_healthy(ports, args.startup_timeout)
         smoke = (
             "--scenario", scenario, "--mode", mode, "--baseline-seconds", str(args.baseline_seconds),

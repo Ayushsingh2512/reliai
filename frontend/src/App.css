@@ -273,6 +273,10 @@ dt {
   background-image: var(--bg-glow);
 }
 
+.auth-layout.viva-entry {
+  grid-template-columns: 1fr;
+}
+
 .auth-story {
   display: flex;
   flex-direction: column;

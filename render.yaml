@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: reliai-viva-api
+    runtime: python
+    plan: free
+    branch: codex/viva-demo
+    autoDeployTrigger: "off"
+    rootDir: backend
+    buildCommand: pip install .
+    startCommand: python -m app.hosted_demo
+    healthCheckPath: /health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: ENVIRONMENT
+        value: hosted-demo
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

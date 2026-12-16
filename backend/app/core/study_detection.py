@@ -106,7 +106,8 @@ async def persist_threshold_alerts(
                 metric_labels={"source_snapshot_id": str(current.id)},
             ),
             IncidentEvent(
-                incident_id=incident.id, event_type="DETECTED", message=incident.title, actor="system",
+                incident_id=incident.id, event_type="DETECTED", actor="system",
+                message="Incident detected by automated collector",
                 occurred_at=current.timestamp.replace(tzinfo=UTC),
                 event_metadata={"service": service.name, "metric": violation.metric, "value": violation.value},
             ),

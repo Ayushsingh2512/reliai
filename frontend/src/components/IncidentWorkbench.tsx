@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   CircleAlert, Clock3, History, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, X,
 } from 'lucide-react'
-import { request } from '../api'
+import { publicDemo, request } from '../api'
 import {
   type Diagnosis, type Incident, type IncidentEvent, type Investigation, type ProviderMode,
   type Recommendation, providerLabels,
@@ -253,7 +253,7 @@ export function IncidentWorkbench({
             </Button>
           </div>
 
-          <Button
+          {!publicDemo && <Button
             className="create-sample"
             disabled={!!busy}
             onClick={() => {
@@ -265,7 +265,7 @@ export function IncidentWorkbench({
             }}
           >
             <Plus size={16} aria-hidden="true" /> Create S1 sample
-          </Button>
+          </Button>}
 
           <div className="index-filters">
             <label className="search-field">
@@ -348,7 +348,7 @@ export function IncidentWorkbench({
               {diagnosis ? (
                 <RcaPanel diagnosis={diagnosis} provider={providerLabels[savedProvider]} />
               ) : (
-                (automaticallyDetected || synthetic || investigation.evidence.length > 0) && (
+                !publicDemo && (automaticallyDetected || synthetic || investigation.evidence.length > 0) && (
                   <Panel className="rca-panel">
                     <div className="panel-heading">
                       <div>
@@ -467,7 +467,7 @@ export function IncidentWorkbench({
               ) : (
                 <Empty icon={History}>No recorded activity.</Empty>
               )}
-              <form
+              {!publicDemo && <form
                 className="comment-form"
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -486,7 +486,7 @@ export function IncidentWorkbench({
                   <input name="comment" placeholder="Add an investigation note" required maxLength={2000} />
                 </label>
                 <Button disabled={!!busy} type="submit">Add comment</Button>
-              </form>
+              </form>}
             </Panel>
           </article>
         ) : (

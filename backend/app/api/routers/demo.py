@@ -75,6 +75,12 @@ async def list_detected(db: Database) -> list[IncidentResponse]:
 
 @router.post("/incidents", response_model=SampleIncident, status_code=201)
 async def create_sample(db: Database) -> SampleIncident:
+    incident = await build_sample(db)
+    await db.commit()
+    return SampleIncident(id=incident.id)
+
+
+async def build_sample(db: AsyncSession, *, incident_id: UUID | None = None) -> Incident:
     # Keep the synthetic service separate from the live collector's service.
     await db.execute(
         insert(Service)
@@ -86,6 +92,7 @@ async def create_sample(db: Database) -> SampleIncident:
     ).scalar_one()
     timestamp = datetime.now(UTC).replace(tzinfo=None)
     incident = Incident(
+        id=incident_id,
         title="S1 · Order service HTTP 500 spike",
         description="Synthetic checkout traffic shows a surge in order-service failures.",
         severity=Severity.HIGH.value,
@@ -128,8 +135,7 @@ async def create_sample(db: Database) -> SampleIncident:
             occurred_at=timestamp.replace(tzinfo=UTC),
         )
     )
-    await db.commit()
-    return SampleIncident(id=incident.id)
+    return incident
 
 
 @router.get("/incidents/{incident_id}/investigation", response_model=Investigation)

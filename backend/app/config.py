@@ -1,10 +1,14 @@
+from os import environ
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 
 _ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
+HOSTED_DATABASES = {"hosted-demo": "reliai_viva", "hosted-app": "reliai_app"}
 
 
 class Settings(BaseSettings):
@@ -82,4 +86,33 @@ class Settings(BaseSettings):
         env_file=(str(_ROOT_ENV), ".env"), env_file_encoding="utf-8", extra="ignore"
     )
 
-settings = Settings()
+    @property
+    def database_engine_url(self) -> URL:
+        database_name = HOSTED_DATABASES.get(self.environment)
+        if database_name is None:
+            return make_url(self.database_url)
+
+        try:
+            url = make_url(self.database_url.strip())
+        except ArgumentError:
+            raise RuntimeError("DATABASE_URL must be a Neon PostgreSQL connection URL") from None
+        if url.drivername not in {"postgresql", "postgresql+asyncpg"}:
+            raise RuntimeError("DATABASE_URL must use postgresql:// or postgresql+asyncpg://")
+        if url.database != database_name:
+            raise RuntimeError(f"DATABASE_URL must target the dedicated {database_name} database")
+        host = url.host or ""
+        if not host.endswith(".neon.tech") or "-pooler." in host:
+            raise RuntimeError("DATABASE_URL must use the direct Neon host with pooling off")
+
+        # Use the authority from the copied URL. TLS policy comes from connect_args.
+        return url.set(drivername="postgresql+asyncpg").difference_update_query(url.query)
+
+    @property
+    def database_connect_args(self) -> dict[str, bool]:
+        # asyncpg verifies the hostname against the system CA store when ssl=True.
+        if self.environment in HOSTED_DATABASES:
+            return {"ssl": True}
+        return {}
+
+
+settings = Settings(_env_file=None) if environ.get("ENVIRONMENT") in HOSTED_DATABASES else Settings()
