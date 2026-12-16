@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: reliai
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: |
+            backend/pyproject.toml
+            demo-services/*/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./backend[dev]" \
+            -r demo-services/order-service/requirements.txt \
+            -r demo-services/user-service/requirements.txt \
+            -r demo-services/api-gateway/requirements.txt
+
+      - name: Lint backend with ruff
+        run: ruff check backend
+
+      - name: Run test suite
+        env:
+          ENVIRONMENT: development
+          DEMO_ENABLED: "true"
+          DATABASE_URL: postgresql+asyncpg://reliai:password@localhost:5432/reliai_test
+          TEST_DATABASE_URL: postgresql+asyncpg://reliai:password@localhost:5432/reliai_test
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/1
+          CELERY_RESULT_BACKEND: redis://localhost:6379/2
+          JWT_SECRET_KEY: ci-test-jwt-secret-key-not-for-production
+          INGEST_API_KEY: reliai-ci-ingest-key
+          INGEST_API_KEY_HASH: 3ece48253ab38362443260513ce8e5cd680255da4a0b264748b6b560120074bf
+          CHAOS_TOKEN: ci-chaos-token
+          AI_MOCK_MODE: "true"
+          LLM_PROVIDER: gemini
+          LLM_MODEL: gemini-3.5-flash-lite
+          LLM_API_KEY: dummy-ci-api-key
+        run: pytest -v

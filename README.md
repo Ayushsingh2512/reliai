@@ -1,5 +1,8 @@
 # ReliAI
 
+[![CI](https://github.com/Ayushsingh2512/reliai/actions/workflows/ci.yml/badge.svg)](https://github.com/Ayushsingh2512/reliai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ReliAI is a B.Tech CSE major project for automated incident detection, root
 cause analysis, and reliability management. The full project monitors a
 controlled microservice environment, correlates logs, metrics, and traces into
