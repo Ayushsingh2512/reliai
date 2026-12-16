@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user
 from app.config import settings
-from app.models.user import User, UserRole
 from app.core.detection import (
     DB_LATENCY_EVIDENCE,
     POOL_EVIDENCE,
@@ -29,6 +28,7 @@ from app.models.incident import Incident, IncidentEvent
 from app.models.signal import LogSnapshot, MetricSnapshot
 from app.models.topology import Service, ServiceDependency
 from app.models.trace import TraceSpan
+from app.models.user import User, UserRole
 
 router = APIRouter(prefix="/experiments", tags=["experiments"], dependencies=[Depends(get_current_active_user)])
 Database = Annotated[AsyncSession, Depends(get_db)]
