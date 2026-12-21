@@ -1,3 +1,4 @@
+import { IncidentMap } from './Infrastructure'
 import { useState } from 'react'
 import {
   CircleAlert, Clock3, History, Plus, RefreshCw, Search, ShieldAlert, Sparkles, Trash2, X,
@@ -65,6 +66,7 @@ export function IncidentWorkbench({
   onNotify: (message: string) => void
 }) {
   const [provider, setProvider] = useState<ProviderMode>('offline')
+  const [mapOpen, setMapOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL')
   const [showCreateForm, setShowCreateForm] = useState(false)
@@ -346,7 +348,7 @@ export function IncidentWorkbench({
               />
 
               {diagnosis ? (
-                <RcaPanel diagnosis={diagnosis} provider={providerLabels[savedProvider]} />
+                <details open className="drawer"><summary>Saved analysis</summary><RcaPanel diagnosis={diagnosis} provider={providerLabels[savedProvider]} /></details>
               ) : (
                 !publicDemo && (automaticallyDetected || synthetic || investigation.evidence.length > 0) && (
                   <Panel className="rca-panel">
@@ -357,6 +359,7 @@ export function IncidentWorkbench({
                       </div>
                       <Pill tone="amber">Pending</Pill>
                     </div>
+                     {busy==='Running analysis'&&<p role="status"><span className="thinking"/> Waiting for {providerLabels[provider]}…</p>}
                     <div className="pending-controls">
                       <label className="provider">
                         Diagnosis mode
@@ -402,7 +405,10 @@ export function IncidentWorkbench({
                 )
               )}
 
-              {!!recommendations.length && (
+              {!publicDemo&&<details className="drawer" onToggle={e=>setMapOpen(e.currentTarget.open)}><summary>Service dependencies · linked evidence</summary>
+                {mapOpen&&<IncidentMap key={selected.id} token={token} affected={investigation.evidence.map(item=>item.service)}/>}
+              </details>}
+              {!!recommendations.length && (<details open className="drawer"><summary>Recommended actions</summary>
                 <Panel>
                   <div className="panel-heading">
                     <div>
@@ -442,7 +448,7 @@ export function IncidentWorkbench({
                       </li>
                     ))}
                   </ul>
-                </Panel>
+                </Panel></details>
               )}
             </div>
 
@@ -457,10 +463,10 @@ export function IncidentWorkbench({
               {events.length ? (
                 <ol className="timeline">
                   {events.map((event) => (
-                    <li key={event.id}>
+                    <li key={event.id}><details open><summary>{event.event_type?.replace(/_/g," ")||"Activity"}</summary>
                       <time dateTime={isoUtc(event.occurred_at)}>{formatTimeLabel(event.occurred_at)}</time>
                       <strong>{event.message || event.event_type?.replace(/_/g, ' ') || 'Incident activity'}</strong>
-                      <small>{event.actor}</small>
+                      <small>{event.actor}</small></details>
                     </li>
                   ))}
                 </ol>
