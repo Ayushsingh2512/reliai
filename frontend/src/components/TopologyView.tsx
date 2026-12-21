@@ -15,11 +15,12 @@ const KNOWN_POSITIONS: Record<string, { x: number; y: number }> = {
 export default function TopologyView({
   services,
   edges,
-  targets,
+  targets, highlighted=[],
 }: {
   services: Service[]
   edges: TopologyEdge[]
   targets: TargetHealth[]
+  highlighted?: string[]
 }) {
   const columnOffsets = [240, 340, 340]
   const nodes: Node[] = services.map((service) => {
@@ -37,7 +38,7 @@ export default function TopologyView({
       position,
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
-      className: `service-node health-${health.toLowerCase()}`,
+      className: `${highlighted.includes(service.id)?"marked":""} service-node health-${health.toLowerCase()}`,
       ariaLabel: service.name,
       data: {
         label: (

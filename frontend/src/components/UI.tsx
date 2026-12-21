@@ -200,12 +200,12 @@ export function EvidenceViewer({ items, linkedPolling }: { items: Evidence[]; li
           <ul>
             {visible.map((item) => (
               <li id={`evidence-${item.id}`} key={item.id}>
-                <div className="terminal-meta">
+                <details open><summary className="terminal-meta">
                   <Pill tone={item.kind.toLowerCase() === 'log' ? 'amber' : 'blue'}>{item.kind}</Pill>
                   <span className="evidence-service">{item.service}</span>
                   <code>{item.id.slice(0, 8)}</code>
-                </div>
-                <p>{item.observation}</p>
+                </summary>
+                <p>{item.observation}</p></details>
               </li>
             ))}
           </ul>
@@ -284,7 +284,16 @@ export function RcaPanel({ diagnosis, provider, incident }: { diagnosis: Diagnos
           <h3>Cited evidence</h3>
           <div>
             {diagnosis.evidence_used.map((item) => (
-              <a href={`#evidence-${item.id}`} key={item.id}>
+              <a href={`#evidence-${item.id}`} key={item.id} onClick={e=>{
+                e.preventDefault()
+                document.querySelector<HTMLButtonElement>('.evidence-filter button')?.click()
+                requestAnimationFrame(()=>{
+                  const el=document.getElementById('evidence-'+item.id)
+                  el?.querySelector('details')?.setAttribute('open','')
+                  el?.scrollIntoView({block:'center'})
+                  el?.querySelector('summary')?.focus()
+                })
+              }}>
                 <span>{item.kind} · {item.id.slice(0, 8)}</span>
                 <ArrowDownRight size={14} aria-hidden="true" />
               </a>

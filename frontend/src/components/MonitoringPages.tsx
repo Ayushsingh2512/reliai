@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import {
   Activity, AlertTriangle, CheckCircle2, Database, FlaskConical, GitFork, List, RefreshCw, Server, Sparkles,
 } from 'lucide-react'
@@ -10,7 +10,7 @@ import {
 } from '../types'
 import { Button, Empty, MetricCard, PageHeading, Panel, Pill, Skeleton, Status } from './UI'
 
-const TopologyGraph = lazy(() => import('./TopologyView'))
+import TopologyGraph from './Infrastructure'
 
 function useResource<T>(path: string | null, token: string) {
   const [state, setState] = useState<{ path: string; data?: T; error?: string }>()
@@ -64,14 +64,14 @@ function ServiceTable({ services, targets }: { services: Service[]; targets: Tar
 function MetricsTrendChart({ items, sloMs }: { items: MetricPoint[]; sloMs?: number | null }) {
   const chronological = [...items].reverse().slice(-40)
   if (chronological.length < 2) return null
-  const sloThreshold = sloMs && sloMs > 0 ? sloMs : 500
+  const sloThreshold = sloMs || 0
   const width = 680
   const height = 180
   const padX = 16
   const padY = 16
   const plotW = width - padX * 2
   const plotH = height - padY * 2
-  const maxP99 = Math.max(150, ...chronological.map((item) => item.p99_ms ?? 0))
+  const maxP99 = Math.max(1, ...chronological.map((item) => item.p99_ms ?? 0))
   const stepX = plotW / Math.max(chronological.length - 1, 1)
 
   const p99Points = chronological.map((item, idx) => {
@@ -88,8 +88,8 @@ function MetricsTrendChart({ items, sloMs }: { items: MetricPoint[]; sloMs?: num
       <div className="chart-header">
         <span>Latency p99 &amp; HTTP 5xx trend ({chronological.length} telemetry windows)</span>
         <span className="chart-legend">
-          <Pill tone="blue">p99 (peak {maxP99.toFixed(0)} ms)</Pill>
-          <Pill tone="amber">{sloThreshold} ms SLO</Pill>
+          <Pill tone="blue">p99 (peak {chronological.some(i=>i.p99_ms!=null)?Math.max(...chronological.map(i=>i.p99_ms??0)).toFixed(0)+" ms":"—"})</Pill>
+          {!!sloThreshold&&<Pill tone="amber">{sloThreshold} ms SLO</Pill>}
           <Pill tone="rose">Error rate %</Pill>
         </span>
       </div>
@@ -103,7 +103,7 @@ function MetricsTrendChart({ items, sloMs }: { items: MetricPoint[]; sloMs?: num
         {[0.25, 0.5, 0.75].map((ratio) => (
           <line key={ratio} x1={padX} x2={width - padX} y1={padY + plotH * ratio} y2={padY + plotH * ratio} stroke="#1c2533" strokeDasharray="3 4" />
         ))}
-        {maxP99 >= sloThreshold && (
+        {sloThreshold>0 && maxP99 >= sloThreshold && (
           <line x1={padX} x2={width - padX} y1={slaY} y2={slaY} stroke="rgba(251, 191, 36, 0.45)" strokeDasharray="5 4" />
         )}
         {p99Points.map(({ x, item }) => {
@@ -116,11 +116,11 @@ function MetricsTrendChart({ items, sloMs }: { items: MetricPoint[]; sloMs?: num
             </rect>
           )
         })}
-        <polygon points={area} fill="url(#p99-area-grad)" />
-        <polyline points={polyline} fill="none" stroke="#6ea8ff" strokeWidth="2.4" strokeLinejoin="round" />
-        {p99Points.map(({ x, y, item }) => (
+        {chronological.every(i=>i.p99_ms!=null)&&<><polygon points={area} fill="url(#p99-area-grad)" />
+        <polyline points={polyline} fill="none" stroke="#6ea8ff" strokeWidth="2.4" strokeLinejoin="round" /></>}
+        {p99Points.map(({ x, y, item }) => item.p99_ms!=null&&(
           <circle key={item.id} cx={x} cy={y} r={3} fill="#9fc2ff">
-            <title>{`${dateLabel(item.collected_at)} · p99 ${(item.p99_ms ?? 0).toFixed(0)} ms · errors ${((item.error_rate ?? 0) * 100).toFixed(1)}%`}</title>
+            <title>{`${dateLabel(item.collected_at)} · p99 ${(item.p99_ms ?? 0).toFixed(0)} ms · errors ${item.error_rate==null?'—':(item.error_rate * 100).toFixed(1)+'%'}`}</title>
           </circle>
         ))}
       </svg>
@@ -612,7 +612,23 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
       ? `/services/${encodeURIComponent(selected.id)}/incidents?limit=50`
       : null
   const incidents = useResource<{ items: Incident[] }>(incidentPath, token)
-  const topology = useResource<{ nodes: Service[]; edges: TopologyEdge[] }>(view === 'dependencies' ? '/dependencies' : null, token)
+  const topology = useResource<{ nodes: Service[]; edges: TopologyEdge[] }>((!publicDemo&&['dependencies','dashboard'].includes(view)) ? '/dependencies' : null, token)
+  const dashboard=view==='dashboard'&&!publicDemo
+  const samples=useResource<{items:MetricPoint[]}>(dashboard&&selected?'/services/'+selected.id+'/metrics?limit=40':null,token)
+  const recent=samples?.data?.items[0]
+  const saved=useResource<SavedAnalysis[]>(dashboard?'/analysis':null,token)
+  const [alerts,setAlerts]=useState<Record<string,string>>({})
+  useEffect(()=>{
+    if(!topology?.data)return
+    let active=true
+    const next:Record<string,string>={}
+    void Promise.all(topology.data.nodes.map(async service=>{
+      const result=await request<{items:Incident[]}>('/services/'+service.id+'/incidents?limit=50',token).catch(()=>null)
+      const open=result?.items.filter(i=>!['RESOLVED','FALSE_POSITIVE'].includes(i.status))
+      if(open?.length)next[service.id]=(open.find(i=>['HIGH','CRITICAL'].includes(i.severity))??open[0]).severity
+    })).then(()=>{if(active)setAlerts(next)})
+    return ()=>{active=false}
+  },[topology,token])
   const targets = health?.data || []
 
   const titleMap: Record<string, { title: string; section: string; desc: string }> = {
@@ -678,6 +694,21 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
             <MetricCard label="Active unresolved" value={openIncidents ?? '—'} tone={openIncidents ? 'rose' : 'green'} />
           </div>
 
+          {dashboard&&<div className="overview">
+            <Panel><div className="panel-heading"><h2>Request telemetry</h2>
+              <select aria-label="Dashboard service" value={selected?.id??''} onChange={e=>setSelection(e.target.value)}>{services?.data?.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+              {recent?<><p>{dateLabel(recent.collected_at)} · p99 {recent.p99_ms==null?'—':recent.p99_ms.toFixed(1)+' ms'} · Errors {recent.error_rate==null?'—':(100*recent.error_rate).toFixed(2)+'%'}</p>
+              <MetricsTrendChart items={samples?.data?.items??[]} sloMs={selected?.slo_latency_p99_ms}/></>:<p>{samples?.error||(samples?'No recorded windows':'Loading telemetry…')}</p>}
+              <h3>Severity · recent incidents</h3>
+              {Array.from(new Set(incidents?.data?.items.map(i=>i.severity))).map(level=><div className="severity" key={level}><Status state={level}/><meter max={incidents?.data?.items.length} value={incidents?.data?.items.filter(i=>i.severity===level).length}/>{incidents?.data?.items.filter(i=>i.severity===level).length}</div>)}
+              {!incidents?.data?.items.length&&<p>No incident distribution available</p>}
+            </Panel>
+            <Panel><div className="panel-heading"><h2>Service topology</h2><a href="/dependencies">Explore ↗</a></div>
+            {topology?.data?.nodes.length?<Suspense fallback={<Skeleton/>}><TopologyGraph services={topology.data.nodes} edges={topology.data.edges} token={token} targets={targets} alerts={alerts}/></Suspense>:<p>{topology?.error||(topology?'No mapped services':'Loading network…')}</p>}</Panel>
+          </div>}
+          {dashboard&&<Panel><div className="panel-heading"><h2>Recent diagnoses</h2><a href="/ai-analysis">View all ↗</a></div>
+            {saved?.data?.slice(0,3).map(d=><a className="saved-row" key={d.incident_id} href={'/incidents/'+d.incident_id}>{d.title}<small>{d.is_mock?'Mock':d.rca_mode} · {dateLabel(d.saved_at)}</small></a>)}
+            {!saved?.data?.length&&<p>{saved?.error||(saved?'No saved diagnoses':'Loading diagnoses…')}</p>}</Panel>}
           {!publicDemo && !!services?.data?.length && (
             <div className="service-mesh-grid">
               {services.data.map((service) => (
@@ -757,7 +788,7 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
               <div className="panel-heading">
                 <div>
                   <h2>Service dependency graph</h2>
-                  <p>Interactive system graph. Select any service node to open its metrics and logs.</p>
+                  <p>Select a service to inspect its dependencies. Red and amber mark active incident severity. Grey indicates unknown health.</p>
                 </div>
                 <div className="heatmap-legend">
                   <Pill tone="amber">Critical dependency</Pill>
@@ -766,7 +797,7 @@ export default function MonitoringPages({ token, path }: { token: string; path: 
                 </div>
               </div>
               <Suspense fallback={<Skeleton label="Loading dependency graph" />}>
-                <TopologyGraph services={topology.data.nodes} edges={topology.data.edges} targets={targets} />
+                <TopologyGraph services={topology.data.nodes} edges={topology.data.edges} targets={targets} token={token} alerts={alerts} />
               </Suspense>
             </Panel>
             <ul className="topology">

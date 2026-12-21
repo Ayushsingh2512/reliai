@@ -16,6 +16,8 @@ import type {
   Recommendation, UserProfile,
 } from './types'
 import './App.css'
+import './midnight.css'
+import { Performance } from './components/Infrastructure'
 
 const MONITORING_SECTIONS = new Set([
   'dashboard',
@@ -260,6 +262,7 @@ export default function App() {
           }
         }
       }
+      if(path==='/') navigate('/dashboard')
       setToken(session.access_token)
     })
   }
@@ -374,6 +377,20 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [token, workbench, autoRefresh])
 
+  const palette=useRef<HTMLDialogElement>(null)
+  const [query,search]=useState('')
+  const matches=allNavItems.filter(item=>(!publicDemo||navGroups[0].items.includes(item))&&item.label.toLowerCase().includes(query.toLowerCase()))
+  useEffect(()=>{
+    function shortcut(e:KeyboardEvent){
+      if(token&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
+        e.preventDefault()
+        search('')
+        palette.current?.showModal()
+      }
+    }
+    window.addEventListener('keydown',shortcut)
+    return ()=>window.removeEventListener('keydown',shortcut)
+  },[token])
   const currentSection = allNavItems.find(({ href }) => path.startsWith(href))?.label
     ?? (workbench ? 'Incidents' : 'Not found')
 
@@ -439,11 +456,19 @@ export default function App() {
   return (
     <div className="app-shell" onClick={handleInternalLink}>
       <a className="skip-link" href="#main-content">Skip to content</a>
+      <dialog ref={palette} className="palette" aria-label="Navigate">
+        <input autoFocus placeholder="Find a page…" aria-label="Find a page" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&matches.length){navigate(matches[0].href);palette.current?.close()}}}/>
+        {matches.map(({label,href,icon:Icon})=><Button key={href} onClick={()=>{navigate(href);palette.current?.close()}}><Icon size={16}/>{label}</Button>)}
+        {!matches.length&&<p>No matching pages</p>}
+        <Button onClick={()=>palette.current?.close()}>Close · Esc</Button>
+      </dialog>
       <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
         <a className="sidebar-brand" href="/dashboard" aria-label="ReliAI dashboard">
           <Wordmark />
         </a>
-        <nav className="navigation" aria-label="ReliAI">
+        <Performance/>
+        <nav className="navigation"
+ aria-label="ReliAI">
           {(publicDemo ? navGroups.slice(0, 1) : navGroups).map(({ group, items }) => (
             <div className="nav-section" key={group}>
               <span className="nav-group">{group}</span>
@@ -496,14 +521,12 @@ export default function App() {
               Operations workspace
             </span>
           </div>
-          <div className="workspace-meta">
-            <Pill tone="blue">{currentSection}</Pill>
-            {!publicDemo && userEmail && <span className="workspace-user">{userEmail} · <code>{role || 'user'}</code></span>}
-            <Pill>{publicDemo ? 'Viva demo · Synthetic data · Read-only' : 'ReliAI workbench'}</Pill>
-          </div>
+          <Button onClick={()=>{search('');palette.current?.showModal()}}>Search <kbd>Ctrl K</kbd></Button>
+          {publicDemo&&<Pill>Viva demo · Synthetic data · Read-only</Pill>}
+          <span className="sr-only">{currentSection}</span>
         </header>
 
-        <main id="main-content" className="main-content">
+        <main key={path} id="main-content" className="main-content">
           {feedback}
           {invalidIncidentPath || (!workbench && !knownMonitoring) ? (
             <Panel className="incident-empty">
